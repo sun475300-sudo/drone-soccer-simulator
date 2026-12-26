@@ -6,7 +6,7 @@
 
 - `main`에 모든 브랜치를 합쳤다. PR 1~4, 6, 7은 병합 완료, 5는 내용이 없어 닫혔다.
 - `자율 훈련`(Enter)은 이제 SDACS 드론축구 세트를 시작한다. 예전 순찰은 `--play patrol`로 남아 있다.
-- 공개판 v0.7.15-dev-safety3에는 드론축구가 없다. 게임의 `Guidance` 폴더를 커밋 `8a10432`에서 만든 [`Guidance-Windows`](https://github.com/sun475300-sudo/Drone-Soccer-Simulator/actions/runs/51546982163)로 바꾸면 쓸 수 있다. 받으려면 GitHub 로그인이 필요하고 2027-01-23에 지워진다.
+- 공개판 v0.7.15-dev-safety3에는 드론축구가 없다. 게임의 `Guidance` 폴더를 커밋 `8a10432`에서 만든 [`Guidance-Windows`](https://github.com/sun475300-sudo/drone-soccer-simulator/actions/runs/51546982163)로 바꾸면 쓸 수 있다. 받으려면 GitHub 로그인이 필요하고 2027-01-23에 지워진다.
 - 개발 PC에만 있는 0.7.22(`02037bf`)와 그 위의 0.7.23(`bbce7dd`)은 `main`에 없다. 2026-12-25에 PC의 로컬 브랜치 `codex/korean-radio-12150ce-20261028`에 모두 커밋했고 GitHub에는 올리지 않았다.
 - PC의 다른 작업 폴더 6곳에도 커밋하지 않은 변경이 있다. 그중 80여 개 파일은 같은 내용이 GitHub에 없다. 특히 R7 폴더의 네트워크 연습(`ImperialNetworkPractice`), 조종사 설정(`ImperialPilotPreferences`), 사진 기반 기체 모델(`AirframePhotoReference`)은 커밋된 적이 없으므로 폴더를 지우기 전에 보존한다.
 - `main`에 여러 Claude 세션이 올리고 있다. 작업 전에 `git fetch`로 새 커밋을 확인하고, 한 번에 한 세션만 올린다.
@@ -27,7 +27,7 @@
 
 위에서부터 중요한 순서다.
 
-1. **드론축구 추가 파일을 릴리스에 붙이기.** 사용자가 공개를 요청했고 [화면으로 한 세트를 확인했다](verification.md#sdacs-soccer-20261224). 클라우드 세션은 GitHub로 압축 파일을 보낼 수 없어 PC나 브라우저의 [릴리스 편집 화면](https://github.com/sun475300-sudo/Drone-Soccer-Simulator/releases/edit/v0.7.15-dev-safety3)에서 붙인다. 개발 PC에는 `gh`가 없으므로 브라우저를 쓰거나 `gh`를 먼저 설치한다. ZIP과 `릴리스_설명.md`(기존 설명 뒤에 안내를 붙인 완성본)는 사용자에게 전달한 인수인계 폴더에 있다. SHA-256이 `a84ff727310588538ca5b980b54b171f8f7c2f8249c78af55f0a68f9bb4a03bf`인지 먼저 확인한다. PC에 있는 ZIP은 2026-12-25에 확인했다.
+1. **드론축구 추가 파일을 릴리스에 붙이기.** 사용자가 공개를 요청했고 [화면으로 한 세트를 확인했다](verification.md#sdacs-soccer-20261224). 클라우드 세션은 GitHub로 압축 파일을 보낼 수 없어 PC나 브라우저의 [릴리스 편집 화면](https://github.com/sun475300-sudo/drone-soccer-simulator/releases/edit/v0.7.15-dev-safety3)에서 붙인다. 개발 PC에는 `gh`가 없으므로 브라우저를 쓰거나 `gh`를 먼저 설치한다. ZIP과 `릴리스_설명.md`(기존 설명 뒤에 안내를 붙인 완성본)는 사용자에게 전달한 인수인계 폴더에 있다. SHA-256이 `a84ff727310588538ca5b980b54b171f8f7c2f8249c78af55f0a68f9bb4a03bf`인지 먼저 확인한다. PC에 있는 ZIP은 2026-12-25에 확인했다.
 
    ```powershell
    Get-FileHash ImperialWings-0.7.15-dev-safety3-DroneSoccer-AddOn.zip
