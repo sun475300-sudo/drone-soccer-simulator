@@ -4,7 +4,7 @@
 
 Imperial Wings is a Windows drone soccer simulator for practice with a keyboard or a USB controller. You fly from the pilot's line of sight (LOS) outside the court, and the default ANGLE mode returns the aircraft to level. Flight uses motor forces and rigid-body physics, but it is not a measured model of a real aircraft.
 
-![First-flight guide](https://raw.githubusercontent.com/sun475300-sudo/Drone-Soccer-Simulator/v0.7.13-rc1/docs/images/v0.7.13-first-flight-en-720.png)
+![First-flight guide](https://raw.githubusercontent.com/sun475300-sudo/drone-soccer-simulator/v0.7.13-rc1/docs/images/v0.7.13-first-flight-en-720.png)
 
 Screenshot from v0.7.13-rc1.
 
@@ -22,15 +22,15 @@ Start with [Download and run](#download-and-run) below and work down the page.
 
 | | Version | Status |
 |---|---|---|
-| Public preview | [v0.7.15-dev-safety3](https://github.com/sun475300-sudo/Drone-Soccer-Simulator/releases/tag/v0.7.15-dev-safety3) | Published 29 October 2026, not a finished release |
+| Public preview | [v0.7.15-dev-safety3](https://github.com/sun475300-sudo/drone-soccer-simulator/releases/tag/v0.7.15-dev-safety3) | Published 29 October 2026, not a finished release |
 | Source on `main` | v0.7.15-dev-safety3 plus later fixes | Merged on 24 December 2026. The later fixes are not in a published build yet |
 | Development build | 0.7.22 | As of 2 November 2026, on the development PC only and not yet on `main` |
 
-Notes on earlier versions are in the [previous README](https://github.com/sun475300-sudo/Drone-Soccer-Simulator/blob/7b71d578902fb628a44e68be147bbead1fd7404f/README.md) and the [verification log](docs/verification.md), both in Korean.
+Notes on earlier versions are in the [previous README](https://github.com/sun475300-sudo/drone-soccer-simulator/blob/7b71d578902fb628a44e68be147bbead1fd7404f/README.md) and the [verification log](docs/verification.md), both in Korean.
 
 ## Download and run
 
-[Installer EXE](https://github.com/sun475300-sudo/Drone-Soccer-Simulator/releases/download/v0.7.15-dev-safety3/ImperialWings-Setup-0.7.15-dev-safety3.exe) · [Windows ZIP](https://github.com/sun475300-sudo/Drone-Soccer-Simulator/releases/download/v0.7.15-dev-safety3/ImperialWings-0.7.15-dev-safety3.zip) · [SHA-256 list](https://github.com/sun475300-sudo/Drone-Soccer-Simulator/releases/download/v0.7.15-dev-safety3/SHA256SUMS-safety3.txt)
+[Installer EXE](https://github.com/sun475300-sudo/drone-soccer-simulator/releases/download/v0.7.15-dev-safety3/ImperialWings-Setup-0.7.15-dev-safety3.exe) · [Windows ZIP](https://github.com/sun475300-sudo/drone-soccer-simulator/releases/download/v0.7.15-dev-safety3/ImperialWings-0.7.15-dev-safety3.zip) · [SHA-256 list](https://github.com/sun475300-sudo/drone-soccer-simulator/releases/download/v0.7.15-dev-safety3/SHA256SUMS-safety3.txt)
 
 1. The installer asks whether to install into a new folder or update an existing installation. For the ZIP, extract everything into a new folder.
 2. Run `ImperialWingsLauncher.exe`. Keep the `Windows`, `Guidance` and `Prerequisites` folders next to it.
@@ -39,7 +39,7 @@ Notes on earlier versions are in the [previous README](https://github.com/sun475
 
 You need Windows 10 or 11 x64 and a graphics card that supports DirectX 12 with Shader Model 6. The installer also needs .NET Framework 4.8. The program is not signed, so Windows or your browser may show a warning. GitHub's `Source code` ZIP is for development and does not run as a game.
 
-Settings and records are stored in `%LOCALAPPDATA%/ImperialWingsSimulator/Saved` and shared by every installation folder. Backup and removal are described in the [installer guide](https://github.com/sun475300-sudo/Drone-Soccer-Simulator/blob/v0.7.15-dev-safety3/Packaging/Installer/INSTALLER.md).
+Settings and records are stored in `%LOCALAPPDATA%/ImperialWingsSimulator/Saved` and shared by every installation folder. Backup and removal are described in the [installer guide](https://github.com/sun475300-sudo/drone-soccer-simulator/blob/v0.7.15-dev-safety3/Packaging/Installer/INSTALLER.md).
 
 ## First flight
 
@@ -66,7 +66,7 @@ The guide goes through takeoff, hover, movement, landing, first goal and final l
 4. Check and save the result. Set throttle to minimum and the other sticks to neutral, then enable the controller. Arming is a separate step.
 5. Next time, use the saved controller or press **F8**. Connecting does not resume flight.
 
-Calibrate again when the PC or controller changes. The [illustrated guide](https://github.com/sun475300-sudo/Drone-Soccer-Simulator/blob/v0.7.13-rc1/docs/controller-visual-guide-2026-10-28.md) (Korean) shows both modes.
+Calibrate again when the PC or controller changes. The [illustrated guide](https://github.com/sun475300-sudo/drone-soccer-simulator/blob/v0.7.13-rc1/docs/controller-visual-guide-2026-10-28.md) (Korean) shows both modes.
 
 ## AI practice and records
 
@@ -75,7 +75,7 @@ Calibrate again when the PC or controller changes. The [illustrated guide](https
 - Difficulty is beginner, intermediate or advanced. Stopping the AI lands only the AI aircraft; land your own.
 - Results are saved only on this PC. A failed save is shown on screen and can be retried.
 
-You can compare two saved results from the AI settings. Results with different conditions are not compared; see the [comparison guide](https://github.com/sun475300-sudo/Drone-Soccer-Simulator/blob/v0.7.15-dev-safety3/docs/ai-result-comparison.md) (Korean). Official 5v5 matches are flown manually.
+You can compare two saved results from the AI settings. Results with different conditions are not compared; see the [comparison guide](https://github.com/sun475300-sudo/drone-soccer-simulator/blob/v0.7.15-dev-safety3/docs/ai-result-comparison.md) (Korean). Official 5v5 matches are flown manually.
 
 ## SDACS 5v5 drone soccer
 
@@ -89,7 +89,7 @@ You can compare two saved results from the AI settings. Results with different c
 
 The opponents taught themselves by playing each other and have eleven levels. After a set you win they come back one level stronger, after a loss one weaker, and two levels when the margin is above three goals. The level is remembered between sessions.
 
-The public v0.7.15-dev-safety3 does not include this. To add it, sign in to GitHub, download `Guidance-Windows` from the [test build](https://github.com/sun475300-sudo/Drone-Soccer-Simulator/actions/runs/51546982163) (until 2027-01-23), rename the game's `Guidance` folder and put the downloaded one in its place. Put the original back before you update or uninstall.
+The public v0.7.15-dev-safety3 does not include this. To add it, sign in to GitHub, download `Guidance-Windows` from the [test build](https://github.com/sun475300-sudo/drone-soccer-simulator/actions/runs/51546982163) (until 2027-01-23), rename the game's `Guidance` folder and put the downloaded one in its place. Put the original back before you update or uninstall.
 
 The public game does not count a ball that touches the rim on its way in. Fly straight through, within 10 cm of the middle from 30 cm before the goal. This is fixed in `main` and takes effect with the next game build. See [the SDACS document](docs/sdacs-integration.md#drone-soccer) for how the opponents learn.
 
@@ -97,8 +97,8 @@ The public game does not count a ball that touches the rim on its way in. Fly st
 
 Two separate 0.1.0 previews open match videos on your PC and record aircraft positions and events. They run apart from the simulator, and a person has to check the tracking.
 
-- [Drone Soccer Lab](Tools/drone-soccer-lab/README.md): browser interface · [download](https://github.com/sun475300-sudo/Drone-Soccer-Simulator/releases/tag/review-v0.1.0-preview-43725533808)
-- [Drone Video Lab](Tools/DroneVideoLab/README.md): Windows interface · [download](https://github.com/sun475300-sudo/Drone-Soccer-Simulator/releases/tag/video-lab-v0.1.0-preview-build-2)
+- [Drone Soccer Lab](Tools/drone-soccer-lab/README.md): browser interface · [download](https://github.com/sun475300-sudo/drone-soccer-simulator/releases/tag/review-v0.1.0-preview-43725533808)
+- [Drone Video Lab](Tools/DroneVideoLab/README.md): Windows interface · [download](https://github.com/sun475300-sudo/drone-soccer-simulator/releases/tag/video-lab-v0.1.0-preview-build-2)
 
 ## What has been checked
 
@@ -137,7 +137,7 @@ You do not need these to play. They are for development.
 
 ## Feedback
 
-Report problems and ideas in [GitHub Issues](https://github.com/sun475300-sudo/Drone-Soccer-Simulator/issues). Include your version, steps, and what you expected and saw. You can also attach a report made with the `feedback-form.html` in the ZIP. The form only saves a file; it never sends anything. Do not attach personal data or controller calibration files.
+Report problems and ideas in [GitHub Issues](https://github.com/sun475300-sudo/drone-soccer-simulator/issues). Include your version, steps, and what you expected and saw. You can also attach a report made with the `feedback-form.html` in the ZIP. The form only saves a file; it never sends anything. Do not attach personal data or controller calibration files.
 
 ## License
 
