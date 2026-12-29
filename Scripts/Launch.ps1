@@ -13,7 +13,8 @@ $manifest=$null;$matches=$false
 if(Test-Path -LiteralPath $manifestPath){
     try{$manifest=Get-Content -LiteralPath $manifestPath -Raw | ConvertFrom-Json;$matches=$manifest.source_sha256 -eq $source.source_sha256}catch{}
 }
-$inspection=[ordered]@{executable=$executable;exists=(Test-Path -LiteralPath $executable);matches_source=$matches;source_sha256=$source.source_sha256;build=$manifest;bridge_url=$environment.BridgeUrl;manual_only=[bool]$ManualOnly}
+$launchUrl=if($ManualOnly){'http://127.0.0.1:1'}else{$environment.BridgeUrl}
+$inspection=[ordered]@{executable=$executable;exists=(Test-Path -LiteralPath $executable);matches_source=$matches;source_sha256=$source.source_sha256;build=$manifest;bridge_url=$launchUrl;manual_only=[bool]$ManualOnly}
 if($Inspect){[pscustomobject]$inspection;return}
 if(-not(Test-Path -LiteralPath $executable)){throw '통합 실행 파일이 없습니다. Scripts\Build.ps1 -Package를 먼저 실행해 주세요.'}
 if(-not $matches){
@@ -52,7 +53,7 @@ if(-not $ManualOnly){
         if(-not $healthy){throw '자율 연결 시작에 실패했습니다. Saved\bridge-integrated-errors.log를 확인해 주세요.'}
     }
 }
-$arguments=@('-windowed','-ResX=1600','-ResY=1000','-ForceRes','-NoScreenMessages',('-ImperialBridgeUrl='+$environment.BridgeUrl))
-if($Demo){$arguments+='-ImperialDemo'}
+$arguments=@('-windowed','-ResX=1600','-ResY=1000','-ForceRes','-NoScreenMessages',('-ImperialBridgeUrl='+$launchUrl))
+if($ManualOnly){$arguments+='-ImperialManualOnly'}elseif($Demo){$arguments+='-ImperialDemo'}
 Write-Output ('Imperial Wings v'+$manifest.version+' / '+$package)
 Start-Process -FilePath $executable -ArgumentList $arguments -WorkingDirectory $package

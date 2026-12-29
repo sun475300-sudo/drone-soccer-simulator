@@ -76,7 +76,10 @@ void AImperialTimeVerifier::Tick(float Dt)
         FMath::Abs(LedgerPhysics-PhysicsTotal)<1e-5&&FMath::Abs(LedgerGame-GameTotal)<1e-5&&FMath::Abs(LedgerDropped-(GameTotal-PhysicsTotal))<1e-5&&FMath::Abs(MatchTime-GameTotal)<1e-5;
     const bool bStable=FMath::IsFinite(MaximumHoldError)&&MaximumHoldError<60&&MaximumTilt<35&&MaximumSpeed<2;
     const bool bSync=!UPhysicsSettings::Get()->bTickPhysicsAsync;
-    auto Result=MakeShared<FJsonObject>();Result->SetBoolField(TEXT("ok"),bClockOk&&bStable&&bSync&&bMatchSafe);
+    const bool bBudgetOk=LedgerPhysics>=59.;
+    const bool bPassed=bClockOk&&bStable&&bSync&&bMatchSafe&&bBudgetOk;
+    auto Result=MakeShared<FJsonObject>();Result->SetBoolField(TEXT("ok"),bPassed);
+    Result->SetBoolField(TEXT("physics_budget_ok"),bBudgetOk);Result->SetNumberField(TEXT("measured_physics_s"),LedgerPhysics);
     Result->SetBoolField(TEXT("injected_100ms"),bInjected100);Result->SetBoolField(TEXT("injected_250ms"),bInjected250);
     Result->SetBoolField(TEXT("official_manual_match"),bOfficial);Result->SetBoolField(TEXT("match_stayed_manual_disarmed"),bMatchSafe);
     Result->SetObjectField(TEXT("ledger"),Ledger.Json());Result->SetNumberField(TEXT("measured_dropped_s"),LedgerDropped);
@@ -89,5 +92,5 @@ void AImperialTimeVerifier::Tick(float Dt)
     Result->SetNumberField(TEXT("max_tilt_deg"),MaximumTilt);Result->SetNumberField(TEXT("max_speed_mps"),MaximumSpeed);Result->SetArrayField(TEXT("frames"),Frames);
     Result->SetStringField(TEXT("scope"),TEXT("60 real game seconds; ten real Chaos bodies; local autonomous HOLD; optional actual 100/250ms process sleeps; no USB or APF server; not a fixed-thread PID"));
     FString Text,File;FJsonSerializer::Serialize(Result,TJsonWriterFactory<>::Create(&Text));FParse::Value(FCommandLine::Get(),TEXT("ImperialTimeResult="),File);FFileHelper::SaveStringToFile(Text,*File);
-    FPlatformMisc::RequestExitWithStatus(false,bClockOk&&bStable&&bSync&&bMatchSafe?0:1);SetActorTickEnabled(false);
+    FPlatformMisc::RequestExitWithStatus(false,bPassed?0:1);SetActorTickEnabled(false);
 }

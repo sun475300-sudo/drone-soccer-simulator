@@ -180,6 +180,45 @@ int main()
 
     {
         Ledger Match;
+        const ReasonText Reason=Text("review of a two-set victory");
+        for(int Set=0;Set<2;++Set)
+        {
+            const auto Goal=Match.RecordGoalCandidate(Team::Blue,12.0,Reason);
+            Expect(Goal.Accepted()&&Match.ApproveGoalCandidate(Goal.Id,Reason)==Rejection::None,"blue scores in each opening set");
+            Expect(Match.CloseCurrentSetAtFinalWhistle(180.0,Reason)==Rejection::None&&
+                Match.CommitCurrentSet(Reason)==Rejection::None,"blue win commits");
+        }
+        Expect(Match.GetMatchOutcome()==MatchOutcome::BlueWin&&Match.FinalizeMatch(Reason)==Rejection::None,"two blue wins end play");
+        Expect(Match.ReopenFinalizedMatch(Reason)==Rejection::None,"referee reopens the two-set win");
+        Ledger Direct=Match;
+        Expect(Direct.CancelGoalCandidate(2U,Reason)==Rejection::None&&Direct.GetCurrentSetIndex()==2U&&
+            Direct.RecordGoalCandidate(Team::Red,1.0,Reason).Accepted(),"direct cancellation of the deciding goal opens the third set");
+        Expect(Match.RequestGoalReReview(1U,Reason)==Rejection::None&&Match.RequestGoalReReview(2U,Reason)==Rejection::None,"both goals enter review");
+        Expect(Match.CancelGoalCandidate(2U,Reason)==Rejection::None,"second set becomes a draw");
+        Expect(Match.GetCurrentSetIndex()==1U&&Match.RecordGoalCandidate(Team::Red,1.0,Reason).Reason==Rejection::SetClosed&&
+            Match.FinalizeMatch(Reason)==Rejection::MatchNotReadyForFinalization,"unresolved first goal blocks play and finalization");
+        Expect(Match.ApproveGoalCandidate(1U,Reason)==Rejection::None,"first win is confirmed");
+        Expect(Match.GetCurrentSetIndex()==2U&&Match.GetMatchState()==MatchState::InProgress&&
+            Match.GetMatchOutcome()==MatchOutcome::Undecided&&!Match.AreCorrectionsOpen(),"one win and one draw require the third set");
+        Expect(Match.CancelGoalCandidate(1U,Reason)==Rejection::SetAlreadyCommitted,"resumed play closes the correction window");
+        const auto Equalizer=Match.RecordGoalCandidate(Team::Red,10.0,Reason);
+        Expect(Equalizer.Accepted()&&Match.ApproveGoalCandidate(Equalizer.Id,Reason)==Rejection::None,"red can score in the resumed third set");
+        Expect(Match.CloseCurrentSetAtFinalWhistle(180.0,Reason)==Rejection::None&&Match.CommitCurrentSet(Reason)==Rejection::None&&
+            Match.FinalizeMatch(Reason)==Rejection::None&&Match.GetMatchOutcome()==MatchOutcome::Draw,"corrected result includes all three sets");
+        Expect(Match.ReopenFinalizedMatch(Reason)==Rejection::None&&Match.RequestGoalReReview(Equalizer.Id,Reason)==Rejection::None,
+            "the third set enters review after reopening");
+        Expect(Match.RequestGoalReReview(2U,Reason)==Rejection::None&&Match.ApproveGoalCandidate(2U,Reason)==Rejection::None,
+            "the second blue win is restored during third-set review");
+        const auto Revisions=Match.GetRevisionCount();
+        Expect(Match.GetMatchOutcome()==MatchOutcome::Undecided,"two wins cannot skip an unresolved later set");
+        Expect(Match.FinalizeMatch(Reason)==Rejection::MatchNotReadyForFinalization&&Match.GetRevisionCount()==Revisions&&
+            Match.AreCorrectionsOpen(),"unresolved third set prevents finalization without changing history");
+        Expect(Match.ApproveGoalCandidate(Equalizer.Id,Reason)==Rejection::None&&Match.FinalizeMatch(Reason)==Rejection::None&&
+            Match.GetMatchOutcome()==MatchOutcome::BlueWin,"two blue wins stand after the third set is resolved");
+    }
+
+    {
+        Ledger Match;
         const ReasonText EmptyReason{};
         Expect(Match.RecordGoalCandidate(static_cast<Team>(9U),10.0,Text("invalid team")).Reason==Rejection::InvalidTeam,"invalid team enum is rejected");
         Expect(Match.RecordGoalCandidate(Team::Blue,std::numeric_limits<double>::infinity(),Text("infinite time")).Reason==Rejection::NonFiniteInput,"non-finite candidate time is rejected");

@@ -1,0 +1,9 @@
+{
+  "name": "imperial-wings-simulator",
+  "private": true,
+  "scripts": {
+    "test": "bash Tests/run-native-core-tests.sh && python3 Tests/test-flight-session.py && node --test Tools/drone-soccer-lab/tests/*.test.cjs",
+    "test:bridge": "python3 -m unittest discover -s Bridge -v && python3 -m unittest discover -s Tools/drone-soccer-training -v",
+    "test:video": "go -C Tools/drone-soccer-lab test ./... && cd Tools/DroneVideoLab && python3 -m unittest discover -s tests -v"
+  }
+}

@@ -275,8 +275,8 @@ class App(tk.Tk):
             for tid in ambiguous:
                 self.engines[tid].active=False;self.engines[tid].reason="다른 트랙과 겹침";del proposals[tid]
             for tid,(box,score) in proposals.items():
-                core.upsert(self.project["tracks"][tid],core.sample(target,self.time_s,self.time_source,box,score,"candidate",self.segments[tid]))
-                self.dirty=True
+                point=core.sample(target,self.time_s,self.time_source,box,score,"candidate",self.segments[tid])
+                if core.upsert(self.project["tracks"][tid],point):self.dirty=True
             lost=[tid for tid,engine in self.engines.items() if not engine.active]
             if lost:
                 for tid in lost:self.engines.pop(tid)
@@ -415,9 +415,11 @@ class App(tk.Tk):
         self.ensure();self.playing=False
         path=filedialog.asksaveasfilename(parent=self,title="프로젝트 저장 (영상은 포함되지 않음)",defaultextension=".json",initialfile=(self.project_path.name if self.project_path else self.source.stem+".review.json"),filetypes=[("Review project","*.json")])
         if not path:return False
-        try:self.project["video_ref"]=os.path.relpath(self.source,Path(path).parent)
-        except ValueError:self.project["video_ref"]=str(self.source)
-        core.save_project(path,self.project);self.project_path=Path(path);self.dirty=False
+        if Path(path).resolve()==self.source:raise ValueError("원본 영상과 같은 경로에는 프로젝트를 저장할 수 없습니다.")
+        try:reference=os.path.relpath(self.source,Path(path).parent)
+        except ValueError:reference=str(self.source)
+        core.save_project(path,dict(self.project,video_ref=reference))
+        self.project["video_ref"]=reference;self.project_path=Path(path);self.dirty=False
         self.status.set(f"프로젝트 저장: {Path(path).name}. 원본 영상은 별도 보관하세요.");return True
 
     def load(self):

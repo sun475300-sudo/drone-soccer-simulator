@@ -21,6 +21,14 @@ class WindowsScriptTests(unittest.TestCase):
         # Any use of $input makes "powershell -File" wait for the end of standard input.
         self.assertEqual([name for name, data in SCRIPTS.items() if re.search(rb"\$input\b", data, re.I)], [])
 
+    def test_manual_only_disables_guidance_in_both_launchers(self):
+        launch = SCRIPTS["Scripts/Launch.ps1"].decode("utf-8-sig")
+        portable = (ROOT / "Scripts/PortableLauncher.cs").read_text(encoding="utf-8-sig")
+        self.assertIn("if($ManualOnly){$arguments+='-ImperialManualOnly'}elseif($Demo)", launch)
+        self.assertIn("if($ManualOnly){'http://127.0.0.1:1'}else{$environment.BridgeUrl}", launch)
+        self.assertIn("'-ImperialBridgeUrl='+$launchUrl", launch)
+        self.assertIn('if(bridgeUrl==null)options+=" -ImperialManualOnly"', portable)
+
     def test_source_zip_includes_every_tracked_folder(self):
         folders = re.search(rb"\$sourceFolders = @\((.*?)\)", SCRIPTS["Tests/package-source.ps1"]).group(1).decode()
         self.assertEqual({name.split("/")[0] for name in TRACKED if "/" in name} - set(re.findall("'(.+?)'", folders)), set())

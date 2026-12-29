@@ -41,10 +41,10 @@ public:
     Phase GetPhase() const { return phase; }
     bool IsArmingAllowed() const { return phase==Phase::Practice || phase==Phase::Playing; }
 private:
-    struct Transit { int direction=0; bool clear=true; };
+    struct Transit { int direction=0; bool clear=true, penalized=false; };
     std::array<Vec3,10> previous{};
     std::array<GoalFrame,2> previousGoals{};
-    std::array<bool,10> active{};
+    std::array<bool,10> active{}, previousActive{};
     std::array<std::array<Transit,2>,10> transits{};
     std::array<int,2> scores{}, penalties{}, wins{};
     std::array<bool,2> offside{};
@@ -54,6 +54,7 @@ private:
     bool havePrevious=false;
     void AdvanceClock(double dt);
     void ProcessMotion(int id, int attackingTeam, Vec3 from, Vec3 to,bool bodyMoved=true);
+    bool TeamRetreated(int team,const std::array<Vec3,10>& positions,double fraction) const;
     void ClearTransits();
 };
 }

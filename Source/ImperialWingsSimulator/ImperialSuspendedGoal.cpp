@@ -71,8 +71,16 @@ void AImperialSuspendedGoal::Configure(int32 Index,UMaterialInterface* Frame,UMa
 {
     GoalIndex=Index;for(auto& Segment:Segments)Segment->SetMaterial(0,Frame);Cables->SetMaterial(0,Frame);ReadyLights->SetMaterial(0,Signal);
     ReadyLights->ClearInstances();TArray<FTransform> Lights;
+    Lights.Reserve(128);
+    const FVector LightScale((2*50*FMath::Tan(PI/64)+.03)/100.,.18,.006);
     for(int32 I=0;I<64;++I)
-    {const double A=(I+.5)*2*PI/64;const FVector R(0,FMath::Sin(A),FMath::Cos(A)),T(0,FMath::Cos(A),-FMath::Sin(A));Lights.Emplace(FRotationMatrix::MakeFromXY(T,R).ToQuat(),FVector(Index==0?8.1:-8.1,0,-40)+R*40,FVector((2*50*FMath::Tan(PI/64)+.03)/100.,.18,.006));}
+    {
+        const double A=(I+.5)*2*PI/64;
+        const FVector R(0,FMath::Sin(A),FMath::Cos(A)),T(0,FMath::Cos(A),-FMath::Sin(A));
+        const auto Rotation=FRotationMatrix::MakeFromXY(T,R).ToQuat();
+        // The external observer can follow the striker behind either hoop.
+        for(const double X:{-8.1,8.1})Lights.Emplace(Rotation,FVector(X,0,-40)+R*40,LightScale);
+    }
     ReadyLights->AddInstances(Lights,false,false,false);
 }
 FVector AImperialSuspendedGoal::GetCentre() const{return PhysicsRoot->GetComponentLocation()+PhysicsRoot->GetComponentQuat().RotateVector(FVector(0,0,-40));}

@@ -182,6 +182,12 @@ void AImperialAIDuelVerifier::Tick(float Dt)
         Check(TEXT("duel result has real score winner time limit and landing"),R.bSaved&&R.bTestSession&&R.Settings.Duel&&R.Settings.Count==Count&&R.Goals==0&&R.OpponentGoals==M->GetScore(1)&&R.StopReason==(Interrupted?TEXT("manual_stop"):TEXT("time_limit"))&&R.CompletionReason==TEXT("landed")&&FString(R.Outcome())==(Interrupted?TEXT("INTERRUPTED"):TEXT("RED WINS")));
         FinishPerformance(*M,*Striker);
         if(M->IsRecordingFlight())M->ToggleFlightRecording();
+        const uint64 Command=M->GetGuidanceCommand();
+        M->LaunchSwarm();
+        bool FleetStopped=true;
+        for(const auto& Drone:M->GetDrones())FleetStopped&=!Drone->IsArmed()&&!Drone->IsAutonomousEnabled();
+        Check(TEXT("finished duel requires reset before fleet launch"),FleetStopped&&M->IsAIDuelFinished()&&
+            M->GetGuidanceCommand()==Command&&M->GetNotice()==TEXT("AI DUEL FINISHED / RESET TO TRAIN"));
         ScoreAtStop=M->GetScore(1);Stage=2;Age=0;
         // Explicit post-finish diagnostic flight: any later physical crossing must not score.
         Player->ResetDrone();Player->GetBodyMesh()->SetWorldLocationAndRotation(FVector(530,0,300),FRotator::ZeroRotator,false,nullptr,ETeleportType::TeleportPhysics);Player->SetAutonomousEnabled(true);Player->SetAutonomousTarget(FVector(730,0,300));return;

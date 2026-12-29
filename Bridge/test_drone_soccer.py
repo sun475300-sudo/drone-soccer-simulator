@@ -37,14 +37,15 @@ class Court:
         self.command += 1
         self.mode = mode
 
-    def ask(self, dt=0.1, **more):
+    def ask(self, dt=0.1, *, count=10, interval=None, **more):
         self.request += 1
+        timing = {} if interval is None else {"sample_interval_s": interval}
         self.last = self.bridge.step({
             "protocol_version": 2, "session_id": "12345678-1234-4234-8234-123456789abc",
             "command_id": self.command, "request_id": self.request, "mode": self.mode, "dt": dt,
             "drones": [dict(id=i, position_m=self.p[i].tolist(), velocity_mps=self.v[i].tolist(),
                             home_m=(PADS[i]+[0, 0, .05]).tolist(), **{**self.more[i], **more.get(str(i), {})})
-                       for i in range(10)], **self.scoreboard})
+                       for i in range(count)], **timing, **self.scoreboard})
         return self.last
 
     def run(self, seconds, each=None):
@@ -99,10 +100,43 @@ class RefereeTests(unittest.TestCase):
         self.assertEqual(self.judge(there+back[:4])[1], [1, 0])
         self.assertEqual(self.judge(there+back)[1], [0, 0])
 
+    def test_a_brief_team_retreat_between_two_samples_allows_the_next_goal(self):
+        for team, home in enumerate((-1, 1)):
+            striker = 5*team
+            attack = self.path(striker, [-home*6.1, -home*6.9])
+            for start, overlap in ((.23, True), (.21, False)):
+                for count in (1, 2, 10):
+                    retreat = []
+                    for dx in np.linspace(0, .04, count+1):
+                        frame = self.path(striker, [home*(.19+dx)])[0]
+                        frame[striker+1] = [home*(start-dx), 1, 3]
+                        retreat.append(frame)
+                    again = self.path(striker, [-home*6.1, -home*6.9])
+                    for frame in again:
+                        frame[striker+1] = retreat[-1][striker+1]
+                    steps = attack+retreat+again
+                    score, offside, penalties = self.judge(steps)
+                    self.assertEqual((score[team], offside[team], penalties[team]),
+                                     (2, 1, 0) if overlap else (1, 1, 1))
+                    if count == 1:
+                        self.assertEqual(self.judge(steps, released=True)[2][team], 1)
+
     def test_scoring_again_while_offside_and_backing_into_the_own_ring_are_penalties(self):
         again = self.path(0, [6.0, 7.0])+self.path(0, [7.0, 6.0], y=2.0)+self.path(0, [6.0, 7.0])
         self.assertEqual(self.judge(again), ([1, 0], [1, 0], [1, 0]))
         self.assertEqual(self.judge(self.path(4, [-7.0, -6.5]))[2], [1, 0])
+
+    def test_angled_reverse_entry_is_penalized_once_only_inside_the_own_ring(self):
+        for team, sign in enumerate((-1, 1)):
+            drone = team*5+2
+            for count in (1, 8, 12, 24, 48, 96):
+                steps = [self.path(drone, [sign*(6.5+d)], y=.08+.15*d)[0]
+                         for d in np.linspace(.4, -.4, count+1)]
+                self.assertEqual(self.judge(steps)[2][team], 1)
+                self.assertEqual(self.judge(steps, released=True)[2][team], 0)
+            for end_y, expected in ((-.3, 1), (.1, 0)):
+                steps = self.path(drone, [sign*6.9], .3)+self.path(drone, [sign*6.1], end_y)
+                self.assertEqual(self.judge(steps)[2][team], expected)
 
     @unittest.skipUnless(shutil.which("g++"), "needs a C++ compiler")
     def test_agrees_with_the_game_referee(self):
@@ -151,6 +185,50 @@ class SoccerOverSdacsTests(unittest.TestCase):
         court = Court(GuidanceBridge(REPO, play="soccer", memory=self.memory), **options)
         court.press("mission")
         return court
+
+    def kick_off(self, court):
+        for _ in range(19):
+            court.ask(.5)
+        court.p[:, 2] = 1.3
+        if court.person:
+            court.p[court.person[0]] = PADS[court.person[0]]
+        self.assertIn("Kick-off", court.ask(.5)["notice"])
+
+    def test_ready_targets_stay_in_bounds_near_the_walls(self):
+        court = self.court()
+        court.p[0] = [7.85, 3.302, .2]
+        court.p[5] = [-7.85, -3.302, .2]
+        targets = court.ask()["targets"]
+        self.assertEqual(targets[0]["target_m"], [7.75, 3.25, .25])
+        self.assertEqual(targets[5]["target_m"], [-7.75, -3.25, .25])
+        self.assertEqual(targets[1]["target_m"], [-6.5, -1.25, .25])
+
+    def test_restarted_bridge_holds_in_air_until_a_new_command(self):
+        for newer in (False, True):
+            with self.subTest(newer=newer):
+                court = self.court(newer=newer)
+                self.kick_off(court)
+                court.p[:, 2] = 2.8
+                if newer:
+                    court.scoreboard = {"score": [1, 2]}
+                court.bridge = GuidanceBridge(REPO)
+                for i in range(10):
+                    count = 9 if i == 3 else 10
+                    answer = court.ask(count=count)
+                    self.assertEqual(answer["mode"], "mission")
+                    self.assertNotIn("soccer", answer)
+                    self.assertEqual([t["stage"] for t in answer["targets"]], ["hold"]*count)
+                    self.assertEqual([t["target_m"][2] for t in answer["targets"]], [2.8]*count)
+                    court.p[:, 2] = 2.7
+                court.press("mission")
+                resumed = court.ask()
+                self.assertEqual(resumed["soccer"]["score"], [0, 0])
+                self.assertEqual({t["stage"] for t in resumed["targets"]} & {"ready", "hold"}, set())
+                self.assertTrue(all(t["target_m"][2] > .25 for t in resumed["targets"]))
+                court.bridge.reset()
+                self.assertEqual(court.ask()["targets"][0]["stage"], "hold")
+                court.press("return")
+                self.assertTrue(all(t["stage"].startswith("return-") for t in court.ask()["targets"]))
 
     def test_ten_seconds_on_the_pads_then_everyone_plays_a_role(self):
         court = self.court()
@@ -217,6 +295,161 @@ class SoccerOverSdacsTests(unittest.TestCase):
         self.assertAlmostEqual(after["time_s"], before["time_s"]+0.1, places=3)
         self.assertNotIn("ready", {t["stage"] for t in court.last["targets"]})
 
+    def test_an_interrupted_crossing_cannot_score_when_play_resumes_behind_the_goal(self):
+        for newer in (False, True):
+            for gap in ("hold", "return", "missing aircraft", "missing request", "slow sample", "timeout"):
+                with self.subTest(newer=newer, gap=gap):
+                    court = self.court(newer=newer)
+                    if newer:
+                        court.scoreboard = {"score": [0, 0]}
+                    self.kick_off(court)
+                    for x in (6.1, 6.5):
+                        court.p[0] = [x, 0, 3]
+                        court.ask()
+                    if gap in ("hold", "return"):
+                        court.press(gap)
+                        court.ask()
+                        court.press("mission")
+                    elif gap == "missing aircraft":
+                        self.assertNotIn("soccer", court.ask(count=9))
+                    elif gap == "missing request":
+                        court.request += 1
+                    elif gap == "timeout":
+                        with self.assertRaises(ValueError):
+                            court.ask(.5, interval=2.01)
+                    court.p[0, 0] = 6.9
+                    if gap == "slow sample":
+                        court.ask(.5, interval=1.0)
+                    else:
+                        court.ask()
+                    court.p[0, 0] = 7.0
+                    state = court.ask()["soccer"]
+                    self.assertEqual(state["score"], [0, 0])
+                    self.assertEqual(state["offside"], [False, False])
+                    self.assertEqual(state["penalties"], [0, 0])
+
+    def test_set_clock_uses_unclamped_sample_intervals(self):
+        for newer in (False, True):
+            with self.subTest(newer=newer):
+                court = self.court(newer=newer)
+                if newer:
+                    court.scoreboard = {"score": [1, 2]}
+                self.kick_off(court)
+                for _ in range(287):
+                    state = court.ask(.5, interval=.625)["soccer"]
+                self.assertEqual(state["time_s"], 179.375)
+                self.assertFalse(state["over"])
+                if newer:
+                    court.scoreboard = {"score": [2, 2]}
+                last = court.ask(.5, interval=.625)["soccer"]
+                self.assertEqual(last["time_s"], 180.0)
+                self.assertTrue(last["over"])
+                self.assertEqual(last["score"], [int(newer), 0])
+
+    def test_confirmed_goal_sends_the_team_home_even_if_the_crossing_was_missed(self):
+        for team, sign in enumerate((1, -1)):
+            with self.subTest(team=team):
+                court = self.court(newer=True)
+                court.scoreboard = {"score": [2, 1]}
+                self.kick_off(court)
+                striker = 5*team
+                for x in (5.6, 6.1, 6.5):
+                    court.p[striker] = [sign*x, 0, 3]
+                    court.ask()
+                court.request += 1
+                court.p[striker, 0] = sign*6.9
+                self.assertFalse(court.ask()["soccer"]["offside"][team])
+                court.scoreboard["score"][team] += 1
+                goal = court.ask()
+                self.assertEqual(goal["soccer"]["score"][team], 1)
+                self.assertEqual(goal["soccer"]["offside"], [team == 0, team == 1])
+                self.assertEqual(goal["targets"][striker]["stage"], "retreat")
+                court.p[striker] = [sign*6.9, 1, 3]
+                court.ask()
+                for x, offside in ((-.2, True), (-.21, False)):
+                    court.p[striker, 0] = sign*x
+                    self.assertEqual(court.ask()["soccer"]["offside"][team], offside)
+
+    def test_a_moving_goal_can_confirm_a_score_before_the_fixed_ring_is_cleared(self):
+        court = self.court(newer=True)
+        court.scoreboard = {"score": [0, 0]}
+        self.kick_off(court)
+        for x in (6.1, 6.5):
+            court.p[[0, 5]] = [[x, 0, 3], [-x, 0, 3]]
+            court.ask()
+        court.scoreboard["score"] = [1, 1]
+        court.p[[0, 5], 0] = [6.77, -6.77]
+        self.assertEqual(court.ask()["soccer"]["offside"], [True, True])
+        court.p[[0, 5], 0] = [6.9, -6.9]
+        self.assertEqual(court.ask()["soccer"]["penalties"], [0, 0])
+        for x, y in ((6.9, 1), (6.1, 1), (6.1, 0), (6.9, 0)):
+            court.p[[0, 5]] = [[x, y, 3], [-x, y, 3]]
+            result = court.ask()["soccer"]
+        self.assertEqual(result["penalties"], [1, 1])
+        self.assertEqual(result["score"], [1, 1])
+
+    def test_confirmed_goal_after_a_near_miss_is_not_an_offside_penalty(self):
+        court = self.court(newer=True)
+        court.scoreboard = {"score": [0, 0]}
+        self.kick_off(court)
+        # A 12.5 cm miss triggers the bridge's conservative retreat but no goal in the game.
+        for x, y in ((6.1, .125), (6.9, .125), (6.9, 1), (6.1, 1), (6.1, 0), (6.5, 0)):
+            court.p[[0, 5]] = [[x, y, 3], [-x, y, 3]]
+            court.ask()
+        self.assertEqual(court.last["soccer"]["offside"], [True, True])
+        court.p[[0, 5], 0] = [6.9, -6.9]
+        court.scoreboard["score"] = [1, 1]
+        state = court.ask()["soccer"]
+        self.assertEqual(state["score"], [1, 1])
+        self.assertEqual(state["penalties"], [0, 0])
+        self.assertEqual(state["offside"], [True, True])
+
+    def test_ten_seconds_of_ready_time_do_not_round_down_to_an_extra_tick(self):
+        for step, interval in ((.1, None), (.2, .2), (.5, .625), (.5, 2.0)):
+            with self.subTest(step=step, interval=interval):
+                court = self.court()
+                for _ in range(round(10/(interval or step))-1):
+                    answer = court.ask(step, interval=interval)
+                self.assertEqual(answer["targets"][0]["stage"], "ready")
+                answer = court.ask(step, interval=interval)
+                self.assertEqual(answer["targets"][0]["stage"], "launch")
+                self.assertEqual(answer["soccer"]["time_s"], 0.0)
+
+    def test_reset_is_not_a_pause_if_a_drone_leaves_the_pad_before_auto(self):
+        court = self.court(newer=True)
+        court.scoreboard = {"score": [3, 0]}
+        self.kick_off(court)
+        court.scoreboard = {"score": [4, 1]}
+        self.assertEqual(court.ask()["soccer"]["score"], [1, 1])
+        court.press("hold")
+        court.scoreboard = {"score": [0, 0]}
+        court.p[:] = PADS
+        court.ask(**{str(i): {"autonomous": False} for i in range(10)})
+        court.p[0, 2] = 1.2
+        court.press("mission")
+        answer = court.ask()
+        self.assertEqual(answer["soccer"]["time_s"], -9.9)
+        self.assertEqual(answer["soccer"]["score"], [0, 0])
+        self.assertEqual({t["stage"] for t in answer["targets"]}, {"ready"})
+
+    def test_legacy_judgement_stops_at_the_whistle_inside_the_last_step(self):
+        for extra_time, goals in ((0, 1), (.1, 1), (.25, 0)):
+            with self.subTest(seconds_past_the_whistle=extra_time):
+                court = self.court()
+                self.kick_off(court)
+                for _ in range(357):
+                    court.ask(.5)
+                court.p[0] = [6.1, 0, 3]
+                court.ask(.5)
+                if extra_time:
+                    court.ask(extra_time)
+                court.p[0] = [6.5, 0, 3]
+                court.ask(.5)
+                court.p[0, 0] = 6.95
+                result = court.ask(.5)["soccer"]
+                self.assertTrue(result["over"])
+                self.assertEqual(result["score"], [goals, 0])
+
     def test_a_person_who_takes_an_aircraft_is_noticed(self):
         court = self.court(person=(0, lambda t: [-6.5, 0, 0.2] if t < 16 else [0, 2, 2.5]))
         court.run(30)
@@ -268,6 +501,36 @@ class SoccerOverSdacsTests(unittest.TestCase):
         self.assertEqual(result, {"level": start+1, "sets": [[start, 3, 1]]})
         self.assertEqual(court.last["soccer"]["score"], [3, 1])
 
+    def test_missing_score_sample_cannot_award_a_win_or_restart_the_set(self):
+        court = self.court(person=(1, lambda t: PADS[1]), newer=True)
+        court.scoreboard = {"score": [2, 0]}
+        self.kick_off(court)
+        for _ in range(124):
+            court.ask(.5)
+        for x in (6.1, 6.5):
+            court.p[0] = [x, .125, 3]
+            court.ask(.2)
+        court.scoreboard = {}
+        court.p[0, 0] = 6.9
+        missing = court.ask(.2)["soccer"]
+        court.scoreboard = {"score": [2, 0]}
+        after = court.ask()["soccer"]
+        self.assertEqual(after["time_s"], 62.7)
+        self.assertEqual(missing["score"], [0, 0])
+        self.assertEqual(after["score"], [0, 0])
+        self.assertEqual(court.bridge.rival.sets, [])
+        self.assertFalse(self.memory.exists())
+
+    def test_invalid_rival_file_does_not_block_startup(self):
+        for value in ('1e309', 'true', '"wrong"', 'null'):
+            with self.subTest(level=value):
+                data = '{"level":'+value+',"sets":[]}'
+                self.memory.write_text(data, encoding="utf-8")
+                rival = self.court().bridge.rival
+                self.assertEqual(rival.level, rival.top//3)
+                self.assertEqual(rival.sets, [])
+                self.assertEqual(self.memory.read_text(encoding="utf-8"), data)
+
     def test_a_set_broken_off_after_a_minute_still_counts(self):
         for seconds, sets in ((40, 0), (90, 1)):
             court = self.court(person=(0, lambda t: PADS[0]))
@@ -279,6 +542,44 @@ class SoccerOverSdacsTests(unittest.TestCase):
             court.run(1)
             self.assertEqual(self.memory.exists(), bool(sets))
 
+    def test_an_exact_minute_counts_even_with_fractional_steps(self):
+        court = self.court(person=(0, lambda t: PADS[0]), newer=True)
+        court.scoreboard = {"score": [0, 0]}
+        self.kick_off(court)
+        court.scoreboard = {"score": [1, 0]}
+        for _ in range(150):
+            state = court.ask(.4)["soccer"]
+        self.assertEqual(state["time_s"], 60.0)
+        court.press("hold")
+        court.p[:] = PADS
+        court.scoreboard = {"score": [0, 0]}
+        court.ask()
+        court.ask()
+        self.assertEqual(court.bridge.rival.sets, [[state["rival_level"], 1, 0]])
+
+    def test_unwritable_opponent_memory_does_not_repeat_a_win_or_block_the_next_set(self):
+        self.memory.mkdir()
+        court = self.court(person=(0, lambda t: PADS[0]), newer=True)
+        court.scoreboard = {"score": [0, 0]}
+        self.kick_off(court)
+        rival = court.bridge.rival
+        level = rival.level
+        court.scoreboard = {"score": [1, 0]}
+        for _ in range(125):
+            court.ask(.5)
+        court.p[:] = PADS
+        court.press("hold")
+        court.scoreboard = {"score": [0, 0]}
+        reset = court.ask()
+        court.press("mission")
+        next_set = [court.ask() for _ in range(4)]
+        self.assertIn("not saved", reset.get("notice", "").lower())
+        self.assertFalse(any("notice" in reply for reply in next_set))
+        self.assertEqual(list(self.memory.parent.iterdir()), [self.memory])
+        self.assertEqual([reply["soccer"]["time_s"] for reply in next_set], [-9.9, -9.8, -9.7, -9.6])
+        self.assertEqual(rival.level, level)
+        self.assertEqual(rival.sets, [])
+
     def test_an_aircraft_pushed_off_its_pad_while_landing_goes_round_and_lands_again(self):
         court = self.court()
         court.run(10+15+180+50)
@@ -287,12 +588,12 @@ class SoccerOverSdacsTests(unittest.TestCase):
                 court.press(press)
                 court.run(1)
             court.p[9], court.v[9] = [7.4, -1.0, 0.45], 0  # measured on Windows: behind its parked neighbours
-            for plan in [*court.bridge.sessions.values()]:
-                plan.return_stages[9] = "return-land"
-                if plan.soccer:
-                    plan.soccer.parked.discard(9)
+            target = court.ask()["targets"][9]
+            self.assertEqual(target["stage"], "return-altitude")
+            self.assertGreater(target["target_m"][2], court.p[9, 2])
             court.run(60)
             self.assertLess(np.linalg.norm(court.p[9]-PADS[9]), 0.35)
+            self.assertEqual(court.last["targets"][9]["stage"], "return-land")
 
     def test_the_next_set_starts_even_if_the_person_landed_elsewhere(self):
         court = self.court(person=(0, lambda t: [-6.5, 0, 0.2] if t < 16 else [1, 1, 0.2]))

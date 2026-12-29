@@ -23,6 +23,17 @@ bool Fits(Vec3 p,double allowance=0)
     const double clearance=RuleProfileFIDA40::GoalInnerRadius-RuleProfileFIDA40::BallRadius+allowance;
     return RadialSquared(p)<clearance*clearance-Epsilon;
 }
+// Clip a reverse movement to the part overlapping the hoop, then test its nearest point to the axis.
+bool EntersOpening(Vec3 from,Vec3 to,double a,double b,double extent)
+{
+    const double start=std::max(0.0,(a-extent)/(a-b));
+    const double end=std::min(1.0,(a+extent)/(a-b));
+    if(start>end)return false;
+    const double dy=to.y-from.y,dz=to.z-from.z,length2=dy*dy+dz*dz;
+    const double projection=from.y*dy+(from.z-RuleProfileFIDA40::GoalHeight)*dz;
+    const double t=length2>0?std::clamp(-projection/length2,start,end):start;
+    return Fits(Interpolate(from,to,t));
+}
 // The whole ball goes through the opening if it fits where the hoop is. In front of and behind the hoop its
 // centre may be further out: half of the recorded passages rub along the rim first, up to 4 mm into it.
 bool ClearSegment(Vec3 from,Vec3 to,double a,double b)
@@ -41,7 +52,7 @@ std::array<GoalFrame,2> NominalGoalFrames(){std::array<GoalFrame,2> G{};G[0].cen
 void MatchRules::ClearTransits(){for(auto& drone:transits)for(auto& ring:drone)ring=Transit{};}
 void MatchRules::Reset()
 {
-    previous={};previousGoals=NominalGoalFrames();active.fill(true);scores={};penalties={};wins={};offside={};
+    previous={};previousGoals=NominalGoalFrames();active.fill(true);previousActive={};scores={};penalties={};wins={};offside={};
     phase=Phase::Practice;currentSet=0;remaining=0;havePrevious=false;ClearTransits();
 }
 void MatchRules::StartPractice(){Reset();}
@@ -50,7 +61,11 @@ void MatchRules::SetActive(int id,bool value)
 {
     if(id<0||id>=10)return;
     active[id]=value;
-    if(!value)transits[id]={};
+    if(!value)
+    {
+        // A player can leave and rejoin between two position samples.
+        previousActive[id]=false;transits[id]={};
+    }
 }
 int MatchRules::Score(int team)const{return ValidTeam(team)?scores[team]:0;}
 bool MatchRules::IsOffside(int team)const{return ValidTeam(team)&&offside[team];}
@@ -91,15 +106,14 @@ void MatchRules::ProcessMotion(int id,int attackingTeam,Vec3 from,Vec3 to,bool b
     if(transit.direction==0)
     {
         if(a<=-extent&&b>-extent){transit.direction=1;transit.clear=true;}
-        else if(a>=extent&&b<extent)
-        {
-            transit.direction=-1;transit.clear=true;
-            // FIDA prohibits even partial reverse entry through one's own hoop.
-            const double t=(extent-a)/(b-a);
-            if(bodyMoved&&ownRing&&Fits(Interpolate(from,to,std::clamp(t,0.0,1.0))))++penalties[id/5];
-        }
+        else if(a>=extent&&b<extent){transit.direction=-1;transit.clear=true;}
     }
     if(transit.direction==0)return;
+    if(ownRing&&transit.direction==-1&&!transit.penalized&&bodyMoved&&a-b>Epsilon&&EntersOpening(from,to,a,b,extent))
+    {
+        ++penalties[id/5];
+        transit.penalized=true;
+    }
     transit.clear=transit.clear&&ClearSegment(from,to,a,b);
     const bool complete=transit.direction==1?b>=extent:b<=-extent;
     const bool withdrew=transit.direction==1?b<=-extent:b>=extent;
@@ -119,12 +133,35 @@ void MatchRules::ProcessMotion(int id,int attackingTeam,Vec3 from,Vec3 to,bool b
     }
     else if(withdrew)transit=Transit{};
 }
+bool MatchRules::TeamRetreated(int team,const std::array<Vec3,10>& positions,double fraction) const
+{
+    // Intersect the times when each active cage is strictly inside its own half.
+    const double home=team==0?-1.0:1.0;
+    constexpr double boundary=RuleProfileFIDA40::BallRadius+Epsilon;
+    double entered=0,left=1;
+    bool continuous=true,allHomeAtEnd=true;
+    for(int id=team*5;id<team*5+5;++id)if(active[id])
+    {
+        const double a=home*previous[id].x-boundary;
+        const double b=home*Interpolate(previous[id],positions[id],fraction).x-boundary;
+        if(b<=0)allHomeAtEnd=false;
+        if(!previousActive[id]){continuous=false;continue;}
+        if(a<=0&&b<=0)return false;
+        if(a<=0)entered=std::max(entered,a/(a-b));
+        if(b<=0)left=std::min(left,a/(a-b));
+    }
+    // After a roster gap only the new observation can establish a retreat.
+    return continuous?entered<left:(fraction==1&&allHomeAtEnd);
+}
 void MatchRules::Update(const std::array<Vec3,10>& positions,double dt)
 {Update(positions,dt,NominalGoalFrames());}
 void MatchRules::Update(const std::array<Vec3,10>& positions,double dt,const std::array<GoalFrame,2>& goals)
 {
     if(!std::isfinite(dt)||dt<=0)return;
-    for(const Vec3 p:positions)if(!Finite(p))return;
+    for(const Vec3 p:positions)if(!Finite(p))
+    {
+        havePrevious=false;ClearTransits();return;
+    }
     const auto Dot=[](Vec3 A,Vec3 B){return A.x*B.x+A.y*B.y+A.z*B.z;};
     const auto Sub=[](Vec3 A,Vec3 B){return Vec3{A.x-B.x,A.y-B.y,A.z-B.z};};
     const auto Unit=[&](Vec3 V,Vec3 Fallback){const double L=std::sqrt(Dot(V,V));return L>1e-8?Vec3{V.x/L,V.y/L,V.z/L}:Fallback;};
@@ -137,39 +174,55 @@ void MatchRules::Update(const std::array<Vec3,10>& positions,double dt,const std
         {havePrevious=false;ClearTransits();AdvanceClock(dt);return;}
     }
     const auto Canonical=[&](Vec3 P,const GoalFrame& G,int Index){const Vec3 D=Sub(P,G.center);return Vec3{(Index==0?-6.5:6.5)+Dot(D,G.normal),Dot(D,G.side),3+Dot(D,G.up)};};
+    const auto FrameAt=[&](const GoalFrame& Start,const GoalFrame& End,double t)
+    {
+        GoalFrame frame;
+        frame.center=Interpolate(Start.center,End.center,t);
+        frame.normal=Unit(Interpolate(Start.normal,End.normal,t),Start.normal);
+        const Vec3 side=Interpolate(Start.side,End.side,t);
+        const double projection=Dot(side,frame.normal);
+        frame.side=Unit(Sub(side,{projection*frame.normal.x,projection*frame.normal.y,projection*frame.normal.z}),Start.side);
+        frame.up=Cross(frame.normal,frame.side);
+        return frame;
+    };
+    if(havePrevious&&phase==Phase::Ready&&dt>remaining)
+    {
+        // Start a fresh transit at the whistle. A cage already inside the
+        // opening has no observed entry during play.
+        const double ready=remaining,start=ready/dt;
+        for(int id=0;id<10;++id)previous[id]=Interpolate(previous[id],positions[id],start);
+        for(int i=0;i<2;++i)previousGoals[i]=FrameAt(previousGoals[i],goals[i],start);
+        AdvanceClock(ready);dt-=ready;
+    }
     const bool mayScore=phase==Phase::Practice||phase==Phase::Playing;
     // A frame spanning the end whistle may only score in its playing portion.
     const double fraction=phase==Phase::Playing?std::min(1.0,remaining/dt):1.0;
     if(havePrevious&&mayScore)
     {
-        for(int id=0;id<10;++id)if(active[id])for(int team=0;team<2;++team)
+        // Along a straight segment a retreat precedes an outbound goal, but
+        // follows an inbound reverse passage. Never erase a new goal's offside.
+        const auto ClearRetreat=[&](bool returning)
         {
-            const int Index=1-team;GoalFrame End=goals[Index];
-            if(fraction<1)
+            for(int team=0;team<2;++team)if(offside[team])
             {
-                const auto& Start=previousGoals[Index];End.center=Interpolate(Start.center,End.center,fraction);
-                End.normal=Unit(Interpolate(Start.normal,End.normal,fraction),Start.normal);
-                Vec3 Side=Interpolate(Start.side,End.side,fraction);const double Projection=Dot(Side,End.normal);
-                End.side=Unit({Side.x-Projection*End.normal.x,Side.y-Projection*End.normal.y,Side.z-Projection*End.normal.z},Start.side);End.up=Cross(End.normal,End.side);
+                const int striker=team*5;
+                const double dx=positions[striker].x-previous[striker].x;
+                const bool headingHome=team==0?dx<0:dx>0;
+                if(headingHome==returning&&TeamRetreated(team,positions,fraction))offside[team]=false;
             }
+        };
+        ClearRetreat(false);
+        auto finalGoals=goals;
+        if(fraction<1)for(int i=0;i<2;++i)finalGoals[i]=FrameAt(previousGoals[i],goals[i],fraction);
+        for(int id=0;id<10;++id)if(active[id]&&previousActive[id])for(int team=0;team<2;++team)
+        {
+            const int Index=1-team;const auto& End=finalGoals[Index];
             const Vec3 Last=Interpolate(previous[id],positions[id],fraction);
             const bool BodyMoved=std::abs(Dot(Sub(Last,previous[id]),End.normal))>Epsilon;
             ProcessMotion(id,team,Canonical(previous[id],previousGoals[Index],Index),Canonical(Last,End,Index),BodyMoved);
         }
-        for(int team=0;team<2;++team)if(offside[team])
-        {
-            bool retreated=true;
-            for(int id=team*5;id<team*5+5;++id)if(active[id])
-            {
-                const double x=Interpolate(previous[id],positions[id],fraction).x;
-                // Interpolation can place an exactly touching body a fraction
-                // of a floating-point unit across the line. Require positive
-                // clearance before lifting offside, symmetrically for both teams.
-                if(team==0?x+RuleProfileFIDA40::BallRadius>=-Epsilon:x-RuleProfileFIDA40::BallRadius<=Epsilon)retreated=false;
-            }
-            if(retreated)offside[team]=false;
-        }
+        ClearRetreat(true);
     }
-    previous=positions;previousGoals=goals;havePrevious=true;AdvanceClock(dt);
+    previous=positions;previousGoals=goals;previousActive=active;havePrevious=true;AdvanceClock(dt);
 }
 }

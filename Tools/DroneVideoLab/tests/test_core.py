@@ -5,6 +5,7 @@ from pathlib import Path
 import tempfile
 import threading
 import unittest
+from unittest.mock import patch
 import cv2
 import numpy as np
 import core
@@ -50,9 +51,40 @@ class CoreTests(unittest.TestCase):
     def test_roundtrip(self):
         path=self.root/'review.json';core.save_project(path,self.project)
         self.assertEqual(core.load_project(path),self.project);self.assertFalse((self.root/'review.json.tmp').exists())
+    def test_json_save_ignores_existing_temp_file(self):
+        path=self.root/'review.json';other=self.root/'review.json.tmp'
+        other.write_bytes(b'original')
+        core.save_project(path,self.project)
+        self.assertEqual(other.read_bytes(),b'original')
+    def test_large_json_uses_compact_encoding_before_refusing_overwrite(self):
+        path=self.root/'review.json'
+        limit=len(json.dumps(self.project,separators=(',',':')).encode())
+        with patch.object(core,'MAX_PROJECT_BYTES',limit):
+            core.save_project(path,self.project)
+            self.assertEqual(core.load_project(path),self.project)
+            previous=path.read_bytes()
+            self.project['tracks']['T1']['label']='기체'
+            with self.assertRaises(ValueError):core.save_project(path,self.project)
+            self.assertEqual(path.read_bytes(),previous)
+            self.assertEqual(list(self.root.iterdir()),[path])
     def test_replace_same_frame(self):
         track=self.project['tracks']['T1'];p=copy.deepcopy(track['samples'][0]);p['x']=100
         core.upsert(track,p);self.assertEqual(len(track['samples']),1);self.assertEqual(track['samples'][0]['x'],100)
+    def test_retracking_preserves_manual_correction_after_save(self):
+        track=self.project['tracks']['T1']
+        manual=core.sample(10,1/3,'container_pts',(54,69,26,26),1.,'manual',2)
+        candidate=core.sample(10,1/3,'container_pts',(55,70,24,24),.99,'candidate',3)
+        self.assertTrue(core.upsert(track,candidate))
+        self.assertTrue(core.upsert(track,manual))
+        self.assertFalse(core.upsert(track,candidate))
+        path=self.root/'review.json';core.save_project(path,self.project)
+        samples=core.load_project(path)['tracks']['T1']['samples']
+        self.assertEqual(samples,[track['samples'][0],manual])
+    def test_retracking_replaces_previous_candidate(self):
+        track=self.project['tracks']['T1']
+        for x in [30,40]:
+            self.assertTrue(core.upsert(track,core.sample(1,1/30,'container_pts',(x,40,20,20),.9,'candidate',2)))
+        self.assertEqual(len(track['samples']),2);self.assertEqual(track['samples'][1]['x'],50)
     def test_speed_contiguous(self):
         a=core.sample(0,0,'container_pts',(10,10,20,20),1,'manual',1)
         b=core.sample(1,.1,'container_pts',(13,14,20,20),.9,'candidate',1)
@@ -81,6 +113,21 @@ class CoreTests(unittest.TestCase):
         self.assertEqual(core.sha256_file(p),'ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad')
     def test_export_original_protected(self):
         with self.assertRaises(ValueError):core.export_video(self.root/'a.mp4',self.root/'a.mp4',self.project)
+    def test_export_preserves_source_named_like_partial_file(self):
+        source=self.root/'game.partial.mp4';target=self.root/'game.mp4'
+        writer=cv2.VideoWriter(str(source),cv2.VideoWriter_fourcc(*'mp4v'),30,(220,150))
+        try:
+            self.assertTrue(writer.isOpened())
+            writer.write(self.first);writer.write(self.second)
+        finally:writer.release()
+        original=source.read_bytes();project=core.new_project(core.video_info(source))
+        core.export_video(source,target,project)
+        self.assertEqual(source.read_bytes(),original)
+        self.assertEqual(core.video_info(target)['frame_count'],2)
+        saved=target.read_bytes();cancel=threading.Event();cancel.set()
+        with self.assertRaises(InterruptedError):core.export_video(source,target,project,cancel)
+        self.assertEqual(source.read_bytes(),original);self.assertEqual(target.read_bytes(),saved)
+        self.assertEqual(set(self.root.iterdir()),{source,target})
     def test_invalid_event(self):
         self.project['events'].append(dict(frame=-1,time_s=0.,type='goal',team='Red',note='test'))
         with self.assertRaises(ValueError):core.validate_project(self.project)

@@ -234,7 +234,7 @@ void AImperialPlayerController::Export(){if(Match)Match->ExportTelemetry();}
 void AImperialPlayerController::RecordFlight(){if(Match)Match->ToggleFlightRecording();}
 void AImperialPlayerController::ToggleEquipmentInspection()
 {
-    if(!Match||HasRadioModal())return;
+    if(!Match||HasRadioModal()||IsReadOnlyView())return;
     if(InspectedDrone.IsValid()){InspectedDrone->SetEquipmentInspection(false);InspectedDrone.Reset();Match->ChangeView(1);return;}
     auto* Drone=Match->GetSelectedDrone();if(!Drone||Drone->IsArmed())return;
     Match->ManualSelected();InspectedDrone=Drone;Drone->SetEquipmentInspection(true);Match->ChangeView(6);

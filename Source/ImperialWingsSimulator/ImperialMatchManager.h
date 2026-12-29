@@ -80,6 +80,7 @@ public:
     FString GetModeName() const;
     FString GetNotice() const { return Notice; }
     int32 GetScore(int32 Team) const { return Rules.Score(Team); }
+    int32 GetPenalties(int32 Team) const { return Rules.Penalties(Team); }
     double GetElapsed() const { return AISettings.Duel&&(IsAIPracticeActive()||bAIScoringClosed)?FMath::Max(0.,180.-AIAge):(Rules.GetPhase()==drone_soccer::Phase::Practice?Elapsed:Rules.Remaining()); }
     float GetFPS() const { return SmoothFPS; }
     const FImperialSimulationTime& GetSimulationTime() const { return SimulationTime; }
@@ -118,6 +119,7 @@ private:
     int32 BlueScore=0,OrangeScore=0,Conflicts=0;
     double Elapsed=0,LastResponse=-100;
     float ClosestSeparation=0,SmoothFPS=60;
+    bool bUseGuidance=true;
     bool bConnected=false,bRequestPending=false,bSmoke=false,bSmokeDone=false,bDemo=false,bDemoStarted=false;
     bool bContactSmoke=false,bViewSmoke=false,bSwarmSmoke=false;
     float FixtureAge=0,FixtureGuardFirst=100,FixtureGuardSecond=100,FixtureGoalPeak=0;

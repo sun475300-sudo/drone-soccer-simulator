@@ -120,8 +120,33 @@ void AImperialInputSafetyVerifier::Tick(float Dt)
     {
         Key(EKeys::BackSpace,IE_Released);Key(EKeys::SpaceBar,IE_Released);Key(EKeys::Up,IE_Repeat);Stage=13;Age=0;return;
     }
-    if(Stage!=13||Age<.3)return;
-    Check(TEXT("Backspace reset clears pending throttle repeats"),!D->IsArmed()&&D->GetThrottle()<.0001,D->GetThrottle());
+    if(Stage==13&&Age>.3)
+    {
+        Check(TEXT("Backspace reset clears pending throttle repeats"),!D->IsArmed()&&D->GetThrottle()<.0001,D->GetThrottle());
+        Key(EKeys::Up,IE_Released);D->SetAutonomousEnabled(true);M->ChangeView(4);
+        Key(EKeys::C,IE_Pressed);Stage=14;Age=0;return;
+    }
+    if((Stage==14||Stage==15)&&Age>.2)
+    {
+        const int32 View=Stage==14?4:5;
+        Key(EKeys::C,IE_Released);
+        const auto FlightPreserved=[&](){return PC->IsReadOnlyView()&&M->GetView()==View&&D->IsAutonomousEnabled()&&D->IsArmed();};
+        Check(TEXT("read-only C preserves practice autonomy"),FlightPreserved()&&!H->IsRadioPanelOpen(),View);
+        H->NotifyHitBoxClick(TEXT("RadioOpen"));
+        Check(TEXT("read-only radio click preserves practice autonomy"),FlightPreserved()&&!H->IsRadioPanelOpen(),View);
+        H->ToggleRadioPanel();
+        Check(TEXT("read-only direct radio panel opening is blocked"),FlightPreserved()&&!H->IsRadioPanelOpen(),View);
+        H->NotifyHitBoxClick(TEXT("AI_Open"));
+        Check(TEXT("read-only AI panel preserves autonomy and access to STOP AI"),FlightPreserved()&&H->IsAIPracticePanelOpen(),View);
+        H->NotifyHitBoxClick(TEXT("AI_Close"));D->SetAutonomousEnabled(false);PC->ToggleEquipmentInspection();
+        Check(TEXT("read-only equipment shortcut cannot take control"),PC->IsReadOnlyView()&&!PC->IsEquipmentInspection()&&!H->IsPilotMenuOpen(),View);
+        M->ChangeView(View==4?5:1);D->SetAutonomousEnabled(true);
+        Key(EKeys::C,IE_Pressed);++Stage;Age=0;return;
+    }
+    if(Stage!=16||Age<.2)return;
+    Key(EKeys::C,IE_Released);
+    Check(TEXT("pilot C still opens radio and disarms selected aircraft"),H->IsRadioPanelOpen()&&!D->IsAutonomousEnabled()&&!D->IsArmed());
+    if(H->IsRadioPanelOpen())H->ToggleRadioPanel();
     M->ResetMatch();auto Result=MakeShared<FJsonObject>();Result->SetBoolField(TEXT("ok"),bOk);Result->SetArrayField(TEXT("checks"),Checks);
     Result->SetStringField(TEXT("scope"),TEXT("explicit Unreal simulated keyboard events and real viewport/controller APIs; not physical keyboard, OS Alt-Tab or USB/HID input"));
     Result->SetObjectField(TEXT("build"),ImperialBuildInfo::Json());FString Text;FJsonSerializer::Serialize(Result,TJsonWriterFactory<>::Create(&Text));
