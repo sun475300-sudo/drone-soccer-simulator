@@ -25,7 +25,20 @@ const FLinearColor White(.89f,.96f,1.f,1.f), Muted(.43f,.59f,.68f,1.f);
 const FLinearColor Cyan(.10f,.75f,.96f,1.f), Orange(1.f,.16f,.11f,1.f);
 const FLinearColor Green(.25f,.92f,.64f,1.f), Amber(1.f,.71f,.24f,1.f);
 using ImperialSoccerLayout::UnitName;
-FString TimeLabel(double Seconds) { int32 T=FMath::Max(0,FMath::FloorToInt(Seconds));return FString::Printf(TEXT("%02d:%02d"),T/60,T%60); }
+using ImperialHUDReadability::FlightHints;
+const TCHAR* AIFlightHint(FlightHints Hints)
+{
+    if(Hints==FlightHints::AIArm)return TEXT("SPACE ARM AT LOW THROTTLE  |  R STOP AI");
+    if(Hints==FlightHints::AIPractice)return TEXT("R STOP AI  |  LAND YOUR DRONE MANUALLY");
+    if(Hints==FlightHints::AILanding)return TEXT("AI LANDING  |  LAND YOUR DRONE MANUALLY");
+    if(Hints==FlightHints::AIWait)return TEXT("WAIT FOR AI TO LAND");
+    return nullptr;
+}
+FString TimeLabel(const AImperialMatchManager& Match)
+{
+    const int32 T=ImperialHUDReadability::ClockSeconds(Match.GetElapsed(),Match.IsCountdownClock());
+    return FString::Printf(TEXT("%02d:%02d"),T/60,T%60);
+}
 }
 
 AImperialMatchManager* AImperialHUD::FindMatch()
@@ -125,6 +138,18 @@ void AImperialHUD::DrawTextDetail()
     for(int32 I=0;I<Count;++I)
         TextRaw(I==Count-1&&Lines.Num()>Count?FitRaw(Lines[I]+TEXT(" ..."),15,Width-24):Lines[I],X+12,Y+10+I*20,15,White);
 }
+void AImperialHUD::DrawCompactStatus(const AImperialMatchManager& Manager,const AImperialPlayerController* CameraController)
+{
+    using ImperialHUDReadability::RecordingHint;
+    const auto Hint=ImperialHUDReadability::SelectRecordingHint(Manager.IsRecordingFlight(),Manager.HasFlightRecordingFailure());
+    const bool Recording=Hint==RecordingHint::Stop,Failed=Hint==RecordingHint::Retry;
+    const TCHAR* Label=Recording?TEXT("REC  |  F6 STOP"):Failed?TEXT("F6 RETRY LOG"):TEXT("F6 START LOG");
+    const bool Locked=CameraController&&!CameraController->CanSetView(4)&&!CameraController->CanSetView(5);
+    // Status only. Leave head dragging available over this corner.
+    Rect(1160,44,416,Locked?80:42,Navy);
+    TextRaw(Fit(Label,16,390),1173,52,16,Recording?Green:Failed?Amber:Cyan);
+    if(Locked)TextRaw(Fit(TEXT("4/5 LOCKED WHILE ARMED"),14,390),1173,89,14,Muted);
+}
 void AImperialHUD::DrawFlightRecordingWarning(const AImperialMatchManager& Manager)
 {
     if(!Manager.HasFlightRecordingFailure()||!Canvas||Canvas->SizeX<=16||Canvas->SizeY<16)return;
@@ -166,7 +191,8 @@ bool AImperialHUD::IsBlockedInReadOnlyView(FName Name) const
         Name!=TEXT("Response_Cancel")&&Name!=TEXT("Exit");
     return Name==TEXT("Auto")||Name==TEXT("Hold")||Name==TEXT("Return")||Name==TEXT("Manual")||
         Name==TEXT("Reset")||Name==TEXT("StartMatch")||Name==TEXT("Arm")||Name==TEXT("ArmSelected")||
-        Name==TEXT("RadioOpen")||Name==TEXT("Equipment")||Name==TEXT("AI_Start")||Name==TEXT("FirstFlight_Reset");
+        Name==TEXT("RadioOpen")||Name==TEXT("Equipment")||Name==TEXT("FirstFlight_Reset")||
+        Name==TEXT("AI_Start")||Name==TEXT("AI_Stop")||Name==TEXT("AI_StopFlight");
 }
 void AImperialHUD::Button(FName Name,const FString& Label,float X,float Y,float W,float H,bool Active,bool Warning)
 {
@@ -176,9 +202,10 @@ void AImperialHUD::Button(FName Name,const FString& Label,float X,float Y,float 
     const auto* GuideNext=Name==TEXT("FirstFlight_Next")?
         Cast<AImperialFirstFlightGuide>(UGameplayStatics::GetActorOfClass(GetWorld(),AImperialFirstFlightGuide::StaticClass())):nullptr;
     const bool Disabled=IsBlockedInReadOnlyView(Name)||
-        (Match.IsValid()&&((!Match->IsAutonomyAllowed()&&AutonomousAction)||(Match->IsAIPracticeActive()&&AIDraftAction)))||
-        (Name==TEXT("FirstFlight_Next")&&(!GuideNext||!GuideNext->IsActive()||!GuideNext->IsStepComplete()))||
-        (Name==TEXT("AI_CompareOpen")&&Match.IsValid()&&Match->IsAIPracticeActive());
+        (Match.IsValid()&&((!Match->IsAutonomyAllowed()&&(AutonomousAction||Name==TEXT("AI_Start")))||
+            (Match->IsAIPracticeActive()&&(AIDraftAction||Name==TEXT("StartMatch")||Name==TEXT("AI_CompareOpen")))||
+            (Match->IsAILanding()&&Name==TEXT("AI_Stop"))))||
+        (Name==TEXT("FirstFlight_Next")&&(!GuideNext||!GuideNext->IsActive()||!GuideNext->IsStepComplete()));
     const bool Hover=!Disabled&&FBox2D(Screen(X,Y),Screen(X+W,Y+H)).IsInside(Pointer);
     const auto Accent=Warning?Orange:Cyan;
     Rect(X,Y,W,H,Active||Hover?FLinearColor(.045f,.23f,.28f,.97f):FLinearColor(.055f,.10f,.15f,.97f));
@@ -254,13 +281,17 @@ void AImperialHUD::DrawHUD()
     auto* M=FindMatch();if(!M)return;
     const bool FirstFlightVisible=bFirstFlightVisible;
     const auto& Drones=M->GetDrones();auto* Selected=M->GetSelectedDrone();
+    const bool AIActive=M->IsAIPracticeActive();
+    const auto Hints=ImperialHUDReadability::SelectFlightHints(IsReadOnlyView(),AIActive,M->IsAILanding(),M->IsAutonomyAllowed(),Selected&&Selected->IsArmed());
+    const TCHAR* AIHint=AIFlightHint(Hints);
     if(bCompactView&&!IsPilotMenuOpen())
     {
         Panel(470,22,660,76);
         Text(FString::Printf(TEXT("BLUE  %d   :   %d  RED"),M->GetScore(0),M->GetScore(1)),493,38,24,White);
-        Text(TimeLabel(M->GetElapsed()),870,41,19,Cyan);
+        Text(TimeLabel(*M),807,41,19,Cyan);
         const auto* CameraController=Cast<AImperialPlayerController>(PlayerOwner);
-        Text(CameraController?CameraController->GetCameraRoleName():TEXT("CAMERA"),990,43,13,Muted);
+        TextRaw(Fit(CameraController?CameraController->GetCameraRoleName():TEXT("CAMERA"),13,212),902,43,13,Muted);
+        DrawCompactStatus(*M,CameraController);
         Text(ImperialBuildInfo::Label(),488,81,9,Muted);
         const bool BlueOffside=M->IsOffside(0),RedOffside=M->IsOffside(1);
         if(BlueOffside||RedOffside)
@@ -278,6 +309,11 @@ void AImperialHUD::DrawHUD()
             const FString Counts=FString::Printf(TEXT("PENALTIES / BLUE %d / RED %d"),BluePenalties,RedPenalties);
             TextRaw(Fit(Counts,17,614),493,RowY+8,17,White);
         }
+        if(AIHint&&!FirstFlightVisible)
+        {
+            Panel(470,884,660,42);
+            TextRaw(Fit(AIHint,16,614),493,892,16,Amber);
+        }
         Panel(24,934,1552,42);
         if(Selected)Text(FString::Printf(TEXT("%s   %s   ALT %.2f m   THR %.0f%%   BAT %.0f%% / %.1f V"),*UnitName(M->GetSelected()),*Selected->GetPilotStatus(),Selected->GetAltitudeMeters(),Selected->GetThrottle()*100,Selected->GetBatteryPercent(),Selected->GetBatteryVoltage()),40,947,13,White);
         Text(IsReadOnlyView()?TEXT("F10 PANELS  |  VIEW ONLY"):TEXT("F10 PANELS  |  C USB"),1548,950,11,Cyan,true);
@@ -289,12 +325,22 @@ void AImperialHUD::DrawHUD()
     Panel(24,24,1552,102);Panel(24,142,1172,58);Panel(1220,142,356,452);
     Panel(1220,610,356,316);Panel(24,218,260,190);Panel(24,424,260,123);
     const bool UnsavedAI=M->GetAIResult().Exists()&&!M->GetAIResult().bSaved;
-    if(M->IsAIPracticeActive()&&Selected&&Selected->IsArmed()&&!Selected->IsAutonomousEnabled())
+    if(Selected&&Selected->IsArmed()&&!Selected->IsAutonomousEnabled())
     {
-        if(M->IsAILanding()){Panel(730,736,466,44);Text(TEXT("LANDING IN PROGRESS"),741,750,14,Amber);}
-        else Button(TEXT("AI_StopFlight"),TEXT("STOP AI / LAND OPPONENTS"),730,736,466,44,false,true);
+        if(M->IsAIPracticeActive()&&!M->IsAILanding())
+            Button(TEXT("AI_StopFlight"),TEXT("STOP AI / LAND OPPONENTS"),730,736,466,44,false,true);
+        else
+        {
+            Panel(730,736,466,44);
+            Text(M->IsAILanding()?TEXT("LANDING IN PROGRESS"):TEXT("AI SETUP / LAND AND DISARM FIRST"),741,750,14,Amber);
+        }
     }
-    else Button(TEXT("AI_Open"),M->IsAIPracticeActive()?TEXT("AI PRACTICE / SETTINGS & STOP"):(UnsavedAI?TEXT("AI PRACTICE / UNSAVED RESULT"):TEXT("AI PRACTICE / 3-4 DEFENDERS")),730,736,466,44,M->IsAIPracticeActive(),UnsavedAI);
+    else
+    {
+        const TCHAR* Label=M->IsAILanding()?TEXT("AI LANDING / VIEW SETTINGS"):AIActive?TEXT("AI PRACTICE / SETTINGS & STOP"):
+            UnsavedAI?TEXT("AI PRACTICE / UNSAVED RESULT"):TEXT("AI PRACTICE / 3-4 DEFENDERS");
+        Button(TEXT("AI_Open"),Label,730,736,466,44,AIActive,UnsavedAI);
+    }
     if(!FirstFlightVisible)
     {
         const TGuardValue<float> GuideEntrySize(ButtonTextSize,FMath::Clamp(16.f/FMath::Max(Scale,.1f),16.f,24.f));
@@ -314,7 +360,7 @@ void AImperialHUD::DrawHUD()
     if(M->IsOffside(0))Text(TEXT("OFFSIDE"),650,85,10,Orange);
     if(M->IsOffside(1))Text(TEXT("OFFSIDE"),915,85,10,Orange);
     Text(Fit(M->GetMatchStatus(),10,415),540,111,10,White);
-    Text(TEXT("SESSION / SET CLOCK"),987,43,11,Muted);Text(TimeLabel(M->GetElapsed()),987,66,29,White);
+    Text(TEXT("SESSION / SET CLOCK"),987,43,11,Muted);Text(TimeLabel(*M),987,66,29,White);
     Text(TEXT("GUIDANCE SOURCE"),1240,43,11,Muted);
     Rect(1242,74,7,7,M->IsConnected()?Green:Amber);
     Text(M->IsConnected()?TEXT("SDACS / APF LINKED"):TEXT("SDACS / OFFLINE"),1259,68,17,M->IsConnected()?Green:Amber);
@@ -324,8 +370,20 @@ void AImperialHUD::DrawHUD()
 
     float X=36;
     auto Action=[this,&X](FName Name,const FString& Label,float W,bool Active=false,bool Warning=false){Button(Name,Label,X,153,W,36,Active,Warning);X+=W+10;};
-    Action(TEXT("Auto"),TEXT("AUTO FLEET"),146,M->IsConnected());
-    Action(TEXT("Hold"),TEXT("HOLD"),92);Action(TEXT("Return"),TEXT("RETURN"),112);
+    if(M->IsAIPracticeActive())
+    {
+        if(M->IsAILanding())
+        {
+            Text(TEXT("LANDING IN PROGRESS"),47,161,14,Amber);
+            X+=380;
+        }
+        else Action(TEXT("AI_StopFlight"),TEXT("STOP AI / LAND OPPONENTS"),370,false,true);
+    }
+    else
+    {
+        Action(TEXT("Auto"),TEXT("AUTO FLEET"),146,M->IsConnected());
+        Action(TEXT("Hold"),TEXT("HOLD"),92);Action(TEXT("Return"),TEXT("RETURN"),112);
+    }
     Action(TEXT("Manual"),TEXT("MANUAL"),112);Action(TEXT("Reset"),TEXT("RESET"),88);
     Action(TEXT("Export"),TEXT("EXPORT CSV"),116);
     Action(TEXT("Arm"),Selected&&Selected->IsArmed()?TEXT("DISARM"):TEXT("ARM"),100,Selected&&Selected->IsArmed(),true);
@@ -357,20 +415,26 @@ void AImperialHUD::DrawHUD()
         Button(TEXT("FlightRecord"),M->IsRecordingFlight()?TEXT("F6 STOP RECORDING"):TEXT("F6 RECORD FLIGHT"),37,680,235,25,M->IsRecordingFlight(),M->HasFlightRecordingFailure());
     }
 
-    Text(TEXT("5 v 5  /  TEAM ROSTER"),1238,159,15,White);
+    using ImperialHUDReadability::RosterRow;
+    const auto RosterSettings=M->GetAISettings();
+    TextRaw(Fit(AIActive?TEXT("AI / PILOT IW-01 ONLY"):TEXT("5 v 5  /  TEAM ROSTER"),15,318),1238,159,15,White);
     Text(TEXT("AIRCRAFT"),1254,194,10,Muted);Text(TEXT("CONTROL"),1356,194,10,Muted);Text(TEXT("ALT"),1556,194,10,Muted,true);
     for(int32 I=0;I<Drones.Num()&&I<10;++I)
     {
         auto* D=Drones[I].Get();if(!D)continue;const float Y=216+I*35.f;
+        const auto RowType=ImperialHUDReadability::SelectRosterRow(AIActive,I,RosterSettings.FirstId(),RosterSettings.Count);
         const bool Active=I==M->GetSelected();
         if(Active)Rect(1230,Y,336,33,FLinearColor(.035f,.20f,.25f,.97f));
         if(Active)Rect(1230,Y,2,33,M->GetTeamColor(I));
         Rect(1241,Y+13,6,6,M->GetTeamColor(I));
         Text(UnitName(I),1255,Y+7,14,Active?White:Muted);
-        Text(D->IsAutonomousEnabled()?TEXT("AUTO"):(D->IsArmed()?TEXT("ANGLE"):TEXT("DISARMED")),1356,Y+8,11,D->IsArmed()?Green:Muted);
+        const TCHAR* Control=RowType==RosterRow::Bench?TEXT("BENCH"):D->IsAutonomousEnabled()?TEXT("AUTO"):
+            D->IsArmed()?TEXT("ANGLE"):TEXT("DISARMED");
+        Text(Control,1356,Y+8,11,D->IsArmed()?Green:Muted);
         Text(FString::Printf(TEXT("%.1f m"),D->GetAltitudeMeters()),1556,Y+8,12,White,true);
         Rect(1324,Y+10,5,14,D->GetRoleColor());
-        ButtonTargets.Add({FName(*FString::Printf(TEXT("Drone_%d"),I)),FBox2D(Screen(1230,Y),Screen(1566,Y+33)),10});
+        if(RowType==RosterRow::Selectable)
+            ButtonTargets.Add({FName(*FString::Printf(TEXT("Drone_%d"),I)),FBox2D(Screen(1230,Y),Screen(1566,Y+33)),10});
     }
     if(Selected)
     {
@@ -408,8 +472,12 @@ void AImperialHUD::DrawHUD()
     Text(Fit(IsReadOnlyView()?TEXT("VIEW ONLY  |  PRESS 1 FOR PILOT CONTROLS"):TEXT("SPACE ARM   ARROWS THROTTLE   WASD PITCH / ROLL   QE YAW"),10,520),42,956,10,Cyan);
     const auto& Timing=M->GetSimulationTime();
     if(Timing.LimitedFrames>0)Text(FString::Printf(TEXT("PHYSICS LIMITED: %llu frames | %.3f s omitted | match clock continues"),Timing.LimitedFrames,Timing.DroppedSeconds),42,928,11,Cyan);
-    Text(Fit(TEXT("TAB SELECT   1 LOS / 2 OBSERVER / 3 ARENA"),10,505),583,956,10,Muted);
-    if(!IsReadOnlyView())Text(Fit(TEXT("ENTER AUTO   H HOLD   R RETURN   C RADIO"),10,365),1109,956,10,Muted);
+    if(AIHint)TextRaw(Fit(AIHint,12,891),583,954,12,Amber);
+    else if(!M->IsAIPracticeActive())
+    {
+        Text(Fit(TEXT("TAB SELECT   1 LOS / 2 OBSERVER / 3 ARENA"),10,505),583,956,10,Muted);
+        if(Hints==FlightHints::Practice)Text(Fit(TEXT("ENTER AUTO   H HOLD   R RETURN   C RADIO"),10,365),1109,956,10,Muted);
+    }
     Text(FString::Printf(TEXT("%.0f FPS"),M->GetFPS()),1557,956,10,Muted,true);
 
     // A simple selected-aircraft reticle uses the actual Chaos body location.
@@ -900,8 +968,7 @@ void AImperialHUD::NotifyHitBoxClick(FName BoxName)
     if(N==TEXT("AI_Open")&&!bRadioPanelOpen){ToggleAIPracticePanel();return;}
     if(N==TEXT("AI_StopFlight")&&!bRadioPanelOpen)
     {
-        const auto* Selected=M->GetSelectedDrone();
-        if(Selected&&Selected->IsArmed()&&!Selected->IsAutonomousEnabled())M->StopAIPractice();
+        if(M->IsAIPracticeActive()&&!M->IsAILanding())M->StopAIPractice();
         return;
     }
     if(N==TEXT("Equipment")){if(auto* PC=Cast<AImperialPlayerController>(PlayerOwner))PC->ToggleEquipmentInspection();return;}
@@ -989,7 +1056,10 @@ void AImperialHUD::NotifyHitBoxClick(FName BoxName)
         else if(N==TEXT("Radio_Keyboard")){R->DisableRadio();M->ManualSelected();}
         return;
     }
-    if(N.StartsWith(TEXT("Drone_")))M->SelectDrone(FCString::Atoi(*N.RightChop(6)));
+    if(N.StartsWith(TEXT("Drone_")))
+    {
+        if(!M->IsAIPracticeActive())M->SelectDrone(FCString::Atoi(*N.RightChop(6)));
+    }
     else if(N==TEXT("FlightRecord"))M->ToggleFlightRecording();
     else if(N==TEXT("VisualBalanced")){if(auto* V=GetPresentation())V->SetVisualQuality(TEXT("Balanced"));}
     else if(N==TEXT("VisualHigh")){if(auto* V=GetPresentation())V->SetVisualQuality(TEXT("High"));}

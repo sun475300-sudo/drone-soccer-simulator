@@ -13,21 +13,30 @@ public:
     {
         if(!std::isfinite(Dt)||Dt<=0||Dt>.25||!Finite(Position)||!Finite(Goal))return Target;
         Age+=Dt;PhaseAge+=Dt;
-        if(Recovering)return Target;
-        if(Offside&&Phase!=AttackPhase::Clear&&Phase!=AttackPhase::Return)Enter(AttackPhase::Clear);
         const Point Front{Goal.X+1.2,Goal.Y,Goal.Z};
+        constexpr double ApproachRadius=.22;
+        if(Recovering)
+        {
+            // The supervisor can release control this tick. Re-align before retrying a blocked entry.
+            if(Phase==AttackPhase::Cross&&!Offside&&Position.X>Goal.X&&Distance(Position,Front)>=ApproachRadius)
+                Enter(AttackPhase::Approach);
+            if(Phase==AttackPhase::Approach)Target=Front;
+            return Target;
+        }
+        if(Offside&&Phase!=AttackPhase::Clear&&Phase!=AttackPhase::Return)Enter(AttackPhase::Clear);
         switch(Phase)
         {
         case AttackPhase::Lift:
             Target={6.5,0,1.2};if(Age>4&&Distance(Position,Target)<.4)Enter(AttackPhase::Approach);break;
         case AttackPhase::Approach:
-            Target=Front;if(Distance(Position,Target)<.22&&SpeedMps<.35&&UpZ>.96)Enter(AttackPhase::Align);break;
+            Target=Front;if(Distance(Position,Target)<ApproachRadius&&SpeedMps<.35&&UpZ>.96)Enter(AttackPhase::Align);break;
         case AttackPhase::Align:
             Target=Front;Stable=Distance(Position,Front)<.06&&SpeedMps<.12&&UpZ>.98?Stable+Dt:0;
             if(Stable>.6){CrossX=Front.X;Enter(AttackPhase::Cross);}break;
         case AttackPhase::Cross:
             CrossX=std::max(Goal.X-.8,CrossX-GetCrossTargetSpeedMps()*Dt);Target={CrossX,Goal.Y,Goal.Z};
-            if(Position.X<Goal.X-.55||PhaseAge>12)Enter(AttackPhase::Clear);break;
+            if(Position.X<Goal.X-.55||PhaseAge>12)Enter(AttackPhase::Clear);
+            break;
         case AttackPhase::Clear:
             Target={Goal.X-.8,Goal.Y-1.3,Goal.Z-.5};if(Distance(Position,Target)<.3)Enter(AttackPhase::Return);break;
         case AttackPhase::Return:

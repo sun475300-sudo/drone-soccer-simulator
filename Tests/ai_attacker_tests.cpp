@@ -29,6 +29,40 @@ int main()
         Recovery R;for(int I=0;I<Hz*10;++I){if(R.Step(Dt,{-6,0,2.5},{-7.2,0,3},1,true,true,0,true)==RecoveryAction::Escape)break;}
         const auto Escape=R.GetTarget();Check(R.IsEscaping()&&Escape.X<0&&Escape.X>=-7.3&&Escape.X<=7.3);
     }
+    // A blocked crossing must reacquire the front of the ring after a lateral escape.
+    for(int Level:{0,1,2})for(int Hz:{20,60,240})
+    {
+        Attacker A;A.Reset(Level);Recovery R;
+        const double Dt=1./Hz;const Point Goal{-6.5,0,3},Front{-5.3,0,3};
+        Point P{6.5,0,1.2},T;
+        auto Tick=[&]()
+        {
+            T=A.Step(Dt,P,0,1,Goal,false,R.IsEscaping());
+            return R.Step(Dt,P,T,1,true,true,0,true);
+        };
+        for(int I=0;I<Hz*5;++I)Tick();
+        P=Front;
+        for(int I=0;I<Hz*10&&!R.IsEscaping();++I)Tick();
+        Check(R.IsEscaping()&&R.GetAttempts()==1&&A.GetPhase()==AttackPhase::Cross);
+        // A completely immobile striker still has only two escape attempts.
+        Attacker Blocked=A;Recovery Jam=R;RecoveryAction Action=RecoveryAction::Escape;
+        for(int I=0;I<Hz*15&&Action!=RecoveryAction::Failed;++I)
+        {
+            const auto Target=Blocked.Step(Dt,P,0,1,Goal,false,Jam.IsEscaping());
+            Action=Jam.Step(Dt,P,Target,1,true,true,0,true);
+        }
+        Check(Action==RecoveryAction::Failed&&Jam.GetAttempts()==2);
+        P=R.GetTarget();
+        for(int I=0;I<Hz&&R.IsEscaping();++I)Tick();
+        Check(!R.IsEscaping()&&P.X>Front.X&&std::abs(P.Y)>.3);
+        if(T.X<Goal.X)std::printf("Escape ended at (%.2f, %.2f, %.2f), next target X %.2f behind ring %.2f\n",P.X,P.Y,P.Z,T.X,Goal.X);
+        Check(A.GetPhase()==AttackPhase::Approach&&Distance(T,Front)<1e-9);
+        P=Front;
+        for(int I=0;I<Hz/2;++I)Tick();
+        Check(A.GetPhase()==AttackPhase::Align);
+        for(int I=0;I<Hz/4;++I)Tick();
+        Check(A.GetPhase()==AttackPhase::Cross&&T.X>Goal.X);
+    }
     // Profiles affect the target planner and transit ceilings, never the scoring gates.
     const double CrossSpeeds[]={.40,.55,.70},TransitSpeeds[]={2.35,2.55,2.75},TransitAcceleration[]={3.35,3.60,3.90};
     for(int Level:{0,1,2})for(int Hz:{20,60,240})

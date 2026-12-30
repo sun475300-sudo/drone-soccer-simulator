@@ -44,6 +44,14 @@ void AImperialInputSafetyVerifier::Tick(float Dt)
     {
         Check(TEXT("real engine bindings accumulated keyboard throttle"),D->IsArmed()&&D->GetThrottle()>.08,D->GetThrottle());
         Check(TEXT("engine saw held roll key"),PC->IsInputKeyDown(EKeys::D));
+        const uint64 Generation=PC->GetInputContextGeneration();
+        const float Throttle=D->GetThrottle();
+        const FName CurrentRow(*FString::Printf(TEXT("Drone_%d"),M->GetSelected()));
+        H->NotifyHitBoxClick(CurrentRow);
+        H->NotifyHitBoxClick(CurrentRow);
+        Check(TEXT("reselecting current roster row preserves manual pilot and held keys"),
+            PC->GetPawn()==D&&M->GetSelectedDrone()==D&&D->IsArmed()&&D->GetThrottle()==Throttle&&
+            PC->IsInputKeyDown(EKeys::D)&&PC->GetInputContextGeneration()==Generation);
         auto Queued=FInputKeyEventArgs::CreateSimulated(EKeys::Down,IE_Pressed,1);Queued.EventTimestamp=FPlatformTime::Cycles64();
         V->LostFocus(V->Viewport);
         Check(TEXT("viewport focus loss immediately disarms manual aircraft"),!D->IsArmed());
@@ -93,7 +101,12 @@ void AImperialInputSafetyVerifier::Tick(float Dt)
     if(Stage==7&&Age>.3)
     {
         Check(TEXT("second throttle setup reached engine bindings"),D->GetThrottle()>.05,D->GetThrottle());
-        M->SelectNext();Stage=8;Age=0;return;
+        const uint64 Generation=PC->GetInputContextGeneration();
+        M->SelectNext();
+        Check(TEXT("selecting another aircraft transfers control and clears the previous throttle"),
+            PC->GetPawn()==M->GetSelectedDrone()&&PC->GetPawn()!=D&&!D->IsArmed()&&D->GetThrottle()<.0001&&
+            PC->GetInputContextGeneration()!=Generation);
+        Stage=8;Age=0;return;
     }
     if(Stage==8&&Age>.3)
     {

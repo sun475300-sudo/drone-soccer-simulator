@@ -37,6 +37,7 @@ public:
     void ReturnFleet();
     void ManualSelected();
     void ResetMatch();
+    void NotifyDroneReset(ASoccerDronePawn* Drone);
     bool PrepareToExit();
     void StartMatch();
     bool StartAIPractice(ImperialAI::Settings Settings);
@@ -66,7 +67,7 @@ public:
     bool IsAutonomyAllowed() const { return Rules.GetPhase()==drone_soccer::Phase::Practice; }
     FString GetMatchStatus() const;
     int32 GetSetWins(int32 Team) const { return Rules.SetWins(Team); }
-    bool IsOffside(int32 Team) const { return Rules.IsOffside(Team); }
+    bool IsOffside(int32 Team) const { return !bAIScoringClosed&&Rules.IsOffside(Team); }
     void ToggleArmSelected();
     void ChangeView(int32 View);
     bool ExportTelemetry();
@@ -81,7 +82,8 @@ public:
     FString GetNotice() const { return Notice; }
     int32 GetScore(int32 Team) const { return Rules.Score(Team); }
     int32 GetPenalties(int32 Team) const { return Rules.Penalties(Team); }
-    double GetElapsed() const { return AISettings.Duel&&(IsAIPracticeActive()||bAIScoringClosed)?FMath::Max(0.,180.-AIAge):(Rules.GetPhase()==drone_soccer::Phase::Practice?Elapsed:Rules.Remaining()); }
+    bool IsCountdownClock() const { return Rules.GetPhase()!=drone_soccer::Phase::Practice||(AISettings.Duel&&(IsAIPracticeActive()||bAIScoringClosed)); }
+    double GetElapsed() const { return AISettings.Duel&&(IsAIPracticeActive()||bAIScoringClosed)?FMath::Max(0.,drone_soccer::RuleProfileFIDA40::SetSeconds-AIAge):(Rules.GetPhase()==drone_soccer::Phase::Practice?Elapsed:Rules.Remaining()); }
     float GetFPS() const { return SmoothFPS; }
     const FImperialSimulationTime& GetSimulationTime() const { return SimulationTime; }
     float GetClosestSeparation() const { return ClosestSeparation; }
@@ -120,7 +122,7 @@ private:
     double Elapsed=0,LastResponse=-100;
     float ClosestSeparation=0,SmoothFPS=60;
     bool bUseGuidance=true;
-    bool bConnected=false,bRequestPending=false,bSmoke=false,bSmokeDone=false,bDemo=false,bDemoStarted=false;
+    bool bConnected=false,bRequestPending=false,bSmoke=false,bSmokeDone=false,bDemoPending=false;
     bool bContactSmoke=false,bViewSmoke=false,bSwarmSmoke=false;
     float FixtureAge=0,FixtureGuardFirst=100,FixtureGuardSecond=100,FixtureGoalPeak=0;
     int32 FixtureGoalHits=0;
@@ -161,11 +163,16 @@ private:
     void RequestGuidance();
     void OnGuidance(FHttpRequestPtr Request,FHttpResponsePtr Response,bool bSuccess,ImperialGuidance::Ticket Ticket);
     void AdvanceGuidanceCommand();
+    void HoldAutonomousAircraft();
+    void HandleGuidanceTimeout();
+    void UpdateReturnLanding();
     void CancelPendingGuidance();
     FString GuidanceMode() const;
     void Log(const FString& Message);
-    void UpdateScoring();
+    void UpdateScoring(float Dt);
+    void UpdateGoalSignals();
     void HandleMatchPhaseTransition(drone_soccer::Phase Previous);
+    bool VerifyManualTakeover();
     bool VerifyMatchAutonomyGates();
     void SmokeTick();
     void AngleSmokeTick();

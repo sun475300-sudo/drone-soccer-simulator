@@ -3,6 +3,7 @@
 #include <array>
 #include <cmath>
 #include <cstdint>
+#include <limits>
 
 // Local defensive training tactics, independent of the SDACS route planner.
 // Coordinates are metres. Seed reproduces targets, not chaotic collision outcomes.
@@ -22,13 +23,19 @@ inline double Distance(Point A,Point B){return std::sqrt((A.X-B.X)*(A.X-B.X)+(A.
 inline bool Finite(Point P){return std::isfinite(P.X)&&std::isfinite(P.Y)&&std::isfinite(P.Z);}
 inline double Speed(int D){return D==0?.50:(D==1?.85:1.20);}
 inline double Reaction(int D){return D==0?1.65:(D==1?.80:.35);}
+// TickAIPractice supplies float steps even though the planner accumulates in double.
+inline bool TimeReached(double Elapsed,double Deadline)
+{
+    return Elapsed>=Deadline*(1.-std::numeric_limits<float>::epsilon());
+}
 class Planner
 {
+    static constexpr double LiftSeconds=4.;
 public:
     bool Reset(Settings S)
     {
         if(!S.Valid())return false;
-        Config=S;Random=S.Seed;Elapsed=0;NextDecision=0;
+        Config=S;Random=S.Seed;Elapsed=0;NextDecision=LiftSeconds;
         static constexpr double HomeY[]={1.25,2.5,-1.25,-2.5};
         for(int I=0;I<4;++I)Targets[I]={6.5,HomeY[I],1.2};
         Desired=Targets;Decisions=0;Pattern=0;return true;
@@ -37,10 +44,11 @@ public:
     {
         if(!std::isfinite(Dt)||Dt<=0||Dt>.25||!Finite(Player)||!Finite(Velocity))return;
         Elapsed+=Dt;
-        if(Elapsed<4)return; // Lift vertically before approaching the defensive lanes.
-        if(Elapsed>=NextDecision)
+        if(!TimeReached(Elapsed,LiftSeconds))return; // Lift vertically before approaching the defensive lanes.
+        if(TimeReached(Elapsed,NextDecision))
         {
-            NextDecision=Elapsed+Reaction(Config.Difficulty);++Decisions;
+            // Preserve the scheduled cadence across frames that straddle a deadline.
+            NextDecision+=Reaction(Config.Difficulty);++Decisions;
             Pattern=static_cast<int>(Next()%3); // staggered screen, lateral patrol, tracking screen
             for(int I=0;I<Config.DefenderCount();++I)
             {
@@ -71,7 +79,7 @@ private:
     double Unit(){return static_cast<double>(Next())/4294967295.;}
     Settings Config;
     std::uint32_t Random=1;
-    double Elapsed=0,NextDecision=0;
+    double Elapsed=0,NextDecision=LiftSeconds;
     int Decisions=0,Pattern=0;
     std::array<Point,4> Targets{},Desired{};
 };

@@ -1,5 +1,7 @@
 """Internal analyzer fixtures only; no joystick or real recording is written."""
 import importlib.util
+import io
+import json
 import pathlib
 import unittest
 
@@ -69,6 +71,35 @@ class Tests(unittest.TestCase):
         for r in rows[45:]:r['wall_s']+=1
         self.assertFalse(module.analyze(rows)['uninterrupted_usb_landing_observed'])
 
+    def test_new_attempt_after_stationary_disarm_keeps_session_warning(self):
+        for failure in ('lost','disarmed','auto','gap'):
+            with self.subTest(failure=failure):
+                rows=fixture()
+                if failure=='lost':rows[45]['radio_connected']=False
+                if failure=='disarmed':rows[45]['aircraft'][0]['armed']=False
+                if failure=='auto':rows[45]['aircraft'][0]['autonomous']=True
+                if failure=='gap':
+                    for row in rows[45:]:row['wall_s']+=.6
+                self.assertFalse(module.analyze(rows)['takeoff_landing_pass'])
+                retry=fixture()
+                for row in retry:row['wall_s']+=rows[-1]['wall_s']+.05
+                result=module.analyze(rows+retry)
+                self.assertTrue(result['takeoff_landing_pass'])
+                self.assertTrue(result['radio_or_sampling_interrupted'])
+                retry[55]['radio_connected']=False
+                self.assertFalse(module.analyze(rows+retry)['takeoff_landing_pass'])
+
+    def test_interrupted_attempt_requires_ground_stop_before_retry(self):
+        rows=fixture()[:90]
+        rows[45]['radio_connected']=False
+        retry=fixture()
+        for row in retry:row['wall_s']+=4.5
+        self.assertFalse(module.analyze(rows+retry)['takeoff_landing_pass'])
+        retry[0]['aircraft'][0].update(armed=False,speed_mps=3.)
+        self.assertFalse(module.analyze(rows+retry)['takeoff_landing_pass'])
+        retry[0]['aircraft'][0]['speed_mps']=0.
+        self.assertTrue(module.analyze(rows+retry)['takeoff_landing_pass'])
+
     def test_duration_requires_both_endpoints_in_the_air(self):
         rows=fixture()
         for row in rows[40:71]:
@@ -81,13 +112,15 @@ class Tests(unittest.TestCase):
         self.assertTrue(module.analyze(rows)['takeoff_landing_pass'])
 
     def test_exact_gap_limit_is_continuous(self):
-        rows=fixture()
-        for i,row in enumerate(rows):
-            row['wall_s']=i*.15
-        self.assertTrue(module.analyze(rows)['takeoff_landing_pass'])
-        for row in rows[50:]:
-            row['wall_s']+=.000001
-        self.assertFalse(module.analyze(rows)['takeoff_landing_pass'])
+        for origin in (0.,16783572.966827601):
+            with self.subTest(origin=origin):
+                rows=fixture()
+                for i,row in enumerate(rows):
+                    row['wall_s']=origin+i*.15
+                self.assertTrue(module.analyze(rows)['takeoff_landing_pass'])
+                for row in rows[50:]:
+                    row['wall_s']+=.000001
+                self.assertFalse(module.analyze(rows)['takeoff_landing_pass'])
 
     def test_different_pilot_or_motor_stop_breaks_the_attempt(self):
         for field in ('selection','disarm','autonomous'):
@@ -109,6 +142,29 @@ class Tests(unittest.TestCase):
             row['aircraft'][0]['position_m'][2]=1.
         self.assertFalse(module.analyze(rows)['takeoff_landing_pass'])
 
+    def test_later_flight_without_usb_cannot_reuse_an_earlier_landing(self):
+        for source in ('KEYBOARD','AUTO'):
+            with self.subTest(source=source):
+                rows=fixture()
+                for row in rows[74:]:
+                    drone=row['aircraft'][0]
+                    drone.update(input_source=source,autonomous=source=='AUTO')
+                    row['radio_enabled']=False
+                for row in rows[76:89]:
+                    row['aircraft'][0]['position_m'][2]=1.
+                result=module.analyze(rows)
+                self.assertTrue(result['usb_takeoff_observed'])
+                self.assertTrue(result['final_disarmed'])
+                self.assertFalse(result['uninterrupted_usb_landing_observed'])
+                self.assertFalse(result['takeoff_landing_pass'])
+
+    def test_disabling_radio_on_ground_does_not_erase_the_landing(self):
+        rows=fixture()
+        for row in rows[90:]:
+            row['radio_enabled']=False
+            row['aircraft'][0]['input_source']='KEYBOARD'
+        self.assertTrue(module.analyze(rows)['takeoff_landing_pass'])
+
     def test_recording_boundaries_and_old_format(self):
         rows=fixture()
         self.assertTrue(module.analyze(rows)['takeoff_landing_pass'])
@@ -119,6 +175,50 @@ class Tests(unittest.TestCase):
         self.assertTrue(module.analyze(rows)['takeoff_landing_pass'])
         rows[50]['event']='start'
         with self.assertRaises(ValueError):module.analyze(rows)
+
+    def test_partial_last_write_reports_only_intact_samples(self):
+        rows=fixture()
+        for row in rows:row['event']='sample'
+        rows[0]['event']='start'
+        rows[-1]['event']='stop'
+        body=b'\xef\xbb\xbf'+b''.join(json.dumps(row).encode()+b'\n' for row in rows[:-1])
+        stop=json.dumps(rows[-1]).encode()
+        for tail in (stop[:40],stop[:-1],b'{"event":"sample","hud_id":"\xed\x9b',
+                     b'{"armed":fal',b'{"speed_mps":0.',b'{"wall_s":1e-'):
+            with self.subTest(tail=tail):
+                result=module.analyze_stream(io.BytesIO(body+tail))
+                self.assertEqual(result['samples'],99)
+                self.assertEqual(result['incomplete_last_line'],100)
+                self.assertTrue(result['uninterrupted_usb_landing_observed'])
+                self.assertFalse(result['recording_complete'])
+                self.assertFalse(result['takeoff_landing_pass'])
+        for ending in (b'',b'\n',b'\r\n'):
+            result=module.analyze_stream(io.BytesIO(body+stop+ending))
+            self.assertNotIn('incomplete_last_line',result)
+            self.assertTrue(result['takeoff_landing_pass'])
+
+    def test_partial_read_does_not_skip_corrupt_rows_or_merge_recordings(self):
+        first=fixture()[0]
+        start=json.dumps(dict(first,event='start')).encode()+b'\n'
+        stop=json.dumps(dict(first,event='stop')).encode()+b'\n'
+        legacy=json.dumps(first).encode()+b'\n'
+        broken=b'{"event":"samp'
+        for data in (broken,start+broken+b'\n',start+broken+b'\n'+stop,
+                     start+stop+broken,legacy+broken,start+b'garbage',start+b'[]',
+                     start+b'{"event":wrong}',start+b'{"event":"\xff"}'):
+            with self.subTest(size=len(data)):
+                with self.assertRaises(ValueError):module.analyze_stream(io.BytesIO(data))
+
+    def test_invalid_numeric_data_cannot_certify_usb_flight(self):
+        for field,bad in (('selected',False),('selected',.0),('selected',10),('id',False),
+                          ('wall_s',False),('speed_mps',-1),('tilt_deg',-3),('tilt_deg',181),
+                          ('position_m',[0,0,True]),('position_m','001'),('throttle',-1),('throttle',2)):
+            with self.subTest(field=field,bad=bad):
+                rows=fixture()
+                row=rows[0] if field=='wall_s' else rows[30]
+                target=row if field in row else row['aircraft'][0]
+                target[field]=bad
+                with self.assertRaises(ValueError):module.analyze(rows)
 
     def test_team_display_ids_match_the_selected_aircraft(self):
         for slot in range(10):

@@ -1,4 +1,5 @@
 #include "DroneSoccerRules.h"
+#include "AIRecovery.h"
 #include <cmath>
 #include <iostream>
 #include <limits>
@@ -257,6 +258,33 @@ void TestStartWhistle()
         }
     }
 }
+void TestWhistleBoundaries()
+{
+    for(int team:{0,1})for(double offset:{-1e-6,0.,1e-6})
+    {
+        const int id=team*5;
+        const double sign=team==0?1.0:-1.0;
+        // Flying at 8 m/s, the cage touches the front face after 15 ms.
+        // Touching at the start signal is legal. Already entering is not.
+        MatchRules m;auto p=Homes();m.StartMatch();
+        At(m,p,id,sign*6.1,0,3,10-.015-offset);
+        At(m,p,id,sign*6.9,0,3,.1);
+        Check(m.Score(team)==(offset<=0?1:0),"First contact at the start whistle must allow a full passage");
+
+        // Advance the full clock to exercise cumulative roundoff, then
+        // finish the passage just before, at, or after the end signal.
+        m.StartMatch();p=Homes();m.Update(p,10);
+        constexpr int fps=60;
+        for(int left=180*fps-1;left>=0;--left)
+        {
+            const double seconds=left>6?.1:double(left)/fps;
+            At(m,p,id,sign*(6.78-8*(seconds+offset)),0,3,1.0/fps);
+        }
+        const int score=offset<=0?1:0;
+        Check(m.GetPhase()==Phase::Break&&m.Score(team)==score&&m.SetWins(team)==score,
+            "A complete passage at the final whistle must count toward the set result");
+    }
+}
 void TestInvalidInputsAndReset()
 {
     MatchRules m;auto p=Homes();m.StartMatch();m.Update(p,-1);m.Update(p,0);m.Update(p,std::numeric_limits<double>::infinity());m.Update(p,std::numeric_limits<double>::quiet_NaN());
@@ -356,6 +384,37 @@ void TestReactivatedPlayers()
     }
 }
 
+void TestIndividualReset()
+{
+    for(int team:{0,1})
+    {
+        MatchRules m;auto p=Homes();
+        const int id=team*5,opponent=(1-team)*5;
+        const double home=team==0?-1.0:1.0;
+        m.StartMatch();m.Update(p,10);
+        // Backspace from behind the own ring must not sweep the cage through it.
+        p[id]={home*6.81,0,3.30};
+        At(m,p,opponent,home*6.1);At(m,p,opponent,home*6.42);
+        m.ResetMotion(id);
+        p[id]={home*6.5,0,.25};At(m,p,opponent,home*6.9);
+        Check(m.Penalties(team)==0,"A reset to the starting pad created a reverse-entry penalty");
+        Check(m.Score(1-team)==1&&m.IsOffside(1-team),"Individual reset interrupted another aircraft's goal");
+        Check(m.GetPhase()==Phase::Playing&&Near(m.Remaining(),179.97),"Individual reset changed the match clock");
+        At(m,p,id,home*6.81);At(m,p,id,home*6.7);
+        Check(m.Penalties(team)==1,"Real reverse entry after a reset was missed");
+        m.ResetMotion(id);
+        Check(m.Penalties(team)==1&&m.Score(1-team)==1&&m.IsOffside(1-team),"Individual reset erased a prior decision");
+
+        m.Reset();p=Homes();At(m,p,id,-home*6.1);At(m,p,id,-home*6.5);
+        m.ResetMotion(id);At(m,p,id,-home*6.6);At(m,p,id,-home*6.9);
+        Check(m.Score(team)==0&&!m.IsOffside(team),"Partial transit survived a position reset");
+        m.SetActive(id,false);m.ResetMotion(id);Forward(m,p,team);
+        Check(m.Score(team)==0&&!m.IsOffside(team),"Reset reactivated an excluded practice striker");
+        m.Reset();p=Homes();Forward(m,p,team);
+        Check(m.Score(team)==1&&m.Penalties(team)==0,"Full reset failed to restore normal scoring");
+    }
+}
+
 void TestBothTeamRetreatBoundaries()
 {
     for(int team=0;team<2;++team)
@@ -426,6 +485,55 @@ void TestRetreatBetweenSamples()
         Check(m.Score(team)==2&&m.Penalties(team)==0&&m.IsOffside(team),"Retreat and next attack were applied out of order");
     }
 }
+void TestTimedPracticeFinish()
+{
+    // The last 125 ms straddle the limit at 75% of the frame. The cage travels
+    // at 8 m/s relative to the ring, including when the ring moves outwards.
+    for(int team:{0,1})for(double shift:{0.,.04})for(double offset:{-1e-6,0.,1e-6})
+    for(int steps:{1,2,4,8,16,32})
+    {
+        MatchRules m;auto p=Homes();auto goals=NominalGoalFrames();
+        const int id=team*5,ring=1-team;
+        const double sign=team==0?1.:-1.;
+        p[id]={sign*(6.03-8*offset),0,3};
+        double elapsed=m.UpdateTimedPractice(p,.03125,goals,179.875);
+        for(int i=1;i<=steps;++i)
+        {
+            const double t=static_cast<double>(i)/steps;
+            p[id].x=sign*(6.03-8*offset+(1.+shift)*t);
+            goals[ring].center.x=sign*(6.5+shift*t);
+            elapsed=m.UpdateTimedPractice(p,.125/steps,goals,elapsed);
+        }
+        Check(elapsed==RuleProfileFIDA40::SetSeconds,"AI timer included time after the limit");
+        Check(m.Score(team)==(offset<=0?1:0)&&m.IsOffside(team)==(offset<=0),"AI result missed the whistle boundary");
+        p[id].x=sign*7.3;
+        m.UpdateTimedPractice(p,.25,goals,elapsed);
+        Check(m.Score(team)==(offset<=0?1:0)&&m.Penalties(team)==0,"Landing changed the timed result");
+    }
+    MatchRules match;match.StartMatch();
+    match.UpdateTimedPractice(Homes(),.125,NominalGoalFrames(),0.);
+    Check(match.Remaining()==RuleProfileFIDA40::ReadySeconds,"AI timer advanced an official match");
+}
+void TestTimedPracticeRecovery()
+{
+    // The defender is 25 ms short of a grounded failure. The striker clears
+    // the hoop in 10 ms. Sampling beyond the whistle must not change either ruling.
+    for(float left:{.015625f,.046875f})for(float dt:{left,.0625f})
+    {
+        ImperialAI::Recovery recovery;
+        const auto inverted=[&](float seconds){return recovery.Step(seconds,{5,0,.2},{5,0,2},-1,true,true,1);};
+        for(int i=0;i<12;++i)Check(inverted(.03125f)==ImperialAI::RecoveryAction::Track,"Premature grounded failure");
+        MatchRules m;auto p=Homes();const auto goals=NominalGoalFrames();
+        At(m,p,0,6.1);At(m,p,0,6.7);
+        const double start=RuleProfileFIDA40::SetSeconds-left;
+        p[0].x+=8.*dt;
+        const double elapsed=m.UpdateTimedPractice(p,dt,goals,start);
+        Check(elapsed==RuleProfileFIDA40::SetSeconds&&m.Score(0)==1,"Whistle lost the final legal goal");
+        const auto action=inverted(static_cast<float>(elapsed-start));
+        Check(action==(left<.025?ImperialAI::RecoveryAction::Track:ImperialAI::RecoveryAction::Grounded),
+              "AI recovery time crossed the scoring deadline");
+    }
+}
 void TestAIDuelRoles()
 {
     for(int count:{3,4})
@@ -460,8 +568,8 @@ int main()
     try
     {
         TestProfileAndPractice();TestFullPassAndBounce();TestRolesAndEdges();TestOffsideAndPenalties();TestRecordedPracticeAttacks();TestAngledOwnGoalEntry();
-        TestClockAndSetWins();TestDrawsCarryAndWhistle();TestStartWhistle();TestInvalidInputsAndReset();TestMovingGoalFrames();
-        TestBothTeamsAllRoles();TestTransitIntegrity();TestReactivatedPlayers();TestBothTeamRetreatBoundaries();TestRetreatBetweenSamples();TestAIPracticeRoles();TestAIDuelRoles();
+        TestClockAndSetWins();TestDrawsCarryAndWhistle();TestStartWhistle();TestWhistleBoundaries();TestInvalidInputsAndReset();TestMovingGoalFrames();
+        TestBothTeamsAllRoles();TestTransitIntegrity();TestReactivatedPlayers();TestIndividualReset();TestBothTeamRetreatBoundaries();TestRetreatBetweenSamples();TestAIPracticeRoles();TestAIDuelRoles();TestTimedPracticeFinish();TestTimedPracticeRecovery();
         std::cout<<"PASS: "<<checks<<" FIDA rule checks (whole-ball goals, roles, offside, penalties, clock, sets and invalid inputs).\n";
         return 0;
     }

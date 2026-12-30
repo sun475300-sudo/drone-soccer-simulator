@@ -38,6 +38,11 @@ def main():
    'invalid_hash':lambda d:d.update(source_sha256='x'*64),
    'string_bool':lambda d:d.update(test_session='true'),
    'numeric_version_name':lambda d:d.update(build_version=78),
+   'blank_version':lambda d:d.update(build_version='   '),
+   'invalid_unicode':lambda d:d.update(build_version='\ud800'),
+   'missing_timezone':lambda d:d.update(started_utc='2026-01-01T00:00:00'),
+   'non_utc':lambda d:d.update(ended_utc='2099-12-31T23:59:59+01:00'),
+   'reversed_time':lambda d:d.update(started_utc='2026-01-02T00:00:00.000Z',ended_utc='2026-01-01T00:00:00.000Z'),
    'missing_field':lambda d:d.pop('test_session'),
    'invalid_duel_mode':lambda d:d.update(session_mode='match'),
    'invalid_opponent_score':lambda d:d.update(opponent_goals=-1),
@@ -49,8 +54,11 @@ def main():
    run(name,'invalid',user);assert digest(target)==before,'malformed history altered'
   corrupt=files[0].parent/'9999999999999999999-corrupt.json';corrupt.write_text('{broken',encoding='utf-8');old=digest(corrupt)
   run('latest_corrupt_fallback','reload',data);assert digest(corrupt)==old and digest(files[0])==original
+  duplicate=files[0].parent/'9999999999999999998-duplicate.json'
+  duplicate.write_text(json.dumps(saved)[:-1]+', "goals": 9}',encoding='utf-8');before=digest(duplicate)
+  run('duplicate_goal_fallback','reload',data);assert digest(duplicate)==before and digest(files[0])==original
   legacy=out/'legacy-user/TrainingResults/AI/0000000000000000001-legacy.json';legacy.parent.mkdir(parents=True);fixture=copy.deepcopy(saved);fixture.pop('recovery_attempts');fixture['schema']=1;fixture['defenders']=fixture.pop('opponents');fixture.pop('session_mode');fixture.pop('opponent_goals');legacy.write_text(json.dumps(fixture),encoding='utf-8');before=digest(legacy)
-  run('legacy_without_recovery_count','reload',legacy.parent.parent.parent);assert digest(legacy)==before
+  run('legacy_without_recovery_count','legacy',legacy.parent.parent.parent);assert digest(legacy)==before
   blocked=out/'save-blocked-user';blocked.mkdir();(blocked/'TrainingResults').write_text('intentional file blocks directory creation',encoding='utf-8')
   run('save_failure_retry','savefail',blocked)
   history=[read(f) for f in (blocked/'TrainingResults/AI').glob('*.json')];assert len(history)==2 and len({r['session_id'] for r in history})==2 and all(r['completion_reason']=='reset' for r in history)

@@ -91,9 +91,10 @@ void AImperialAIResultsVerifier::Tick(float Dt)
             Check(TEXT("save failure remains distinct from saved result"),Translate(TEXT("NOT SAVED: retry, or discard this unsaved result before starting again.")).StartsWith(TEXT("저장 실패:"))&&Translate(TEXT("SAVED: user data / TrainingResults / AI")).StartsWith(TEXT("저장됨:")));
             H->ToggleAIPracticePanel();Stage=11;Age=0;return;
         }
-        if(Case==TEXT("reload")||Case==TEXT("invalid"))
+        if(Case==TEXT("reload")||Case==TEXT("legacy")||Case==TEXT("invalid"))
         {
-            const auto& R=M->GetAIResult();Check(TEXT("loading matches expected valid-report availability"),R.Exists()==(Case==TEXT("reload")));
+            const auto& R=M->GetAIResult();Check(TEXT("loading matches expected valid-report availability"),R.Exists()==(Case!=TEXT("invalid")));
+            if(R.Exists())Check(TEXT("missing recovery metric stays distinct from zero"),(R.RecoveryAttempts==INDEX_NONE)==(Case==TEXT("legacy")));
             if(R.Exists()){Check(TEXT("persisted one-goal actual-flight report restored"),R.Goals==1&&R.Settings.Count==3&&R.bSaved&&R.CompletionReason==TEXT("landed"));FirstId=R.SessionId;M->ResetMatch();Check(TEXT("ordinary reset preserves finished report"),M->GetAIResult().SessionId==FirstId);}
             Check(TEXT("loading never arms or starts AI"),!D->IsArmed()&&!M->IsAIPracticeActive());
             if(!Capture.IsEmpty()&&R.Exists()){H->ToggleAIPracticePanel();H->NotifyHitBoxClick(TEXT("AI_Last"));FScreenshotRequest::RequestScreenshot(Capture,true,false);Stage=9;Age=0;return;}Finish();return;

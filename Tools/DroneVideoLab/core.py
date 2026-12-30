@@ -19,10 +19,11 @@ TEAMS = ("Red", "Blue", "Unknown")
 COLORS = {"Red": (80, 90, 245), "Blue": (245, 195, 60), "Unknown": (70, 220, 210)}
 
 
-def sha256_file(path: str | Path) -> str:
+def sha256_file(path: str | Path, cancel=None) -> str:
     h = hashlib.sha256()
     with open(path, "rb") as handle:
         for block in iter(lambda: handle.read(1024 * 1024), b""):
+            _check_cancelled(cancel)
             h.update(block)
     return h.hexdigest()
 
@@ -277,12 +278,19 @@ def heatmap(project: dict, background: np.ndarray):
     return out
 
 
+def _check_cancelled(cancel):
+    if cancel is not None and cancel.is_set():
+        raise InterruptedError("내보내기를 취소했습니다.")
+
+
 def export_video(source, destination, project, cancel=None, progress=None):
     source, destination = Path(source), Path(destination)
     if source.resolve() == destination.resolve():
         raise ValueError("원본 영상과 같은 경로로 내보낼 수 없습니다.")
+    _check_cancelled(cancel)
     with _pending_output(destination, ".mp4") as partial:
         _write_video(source, partial, project, cancel, progress)
+        _check_cancelled(cancel)
 
 
 def _write_video(source, partial, project, cancel, progress):
@@ -290,12 +298,13 @@ def _write_video(source, partial, project, cancel, progress):
     writer = None
     try:
         v = project["video"]
+        if sha256_file(source, cancel) != v["sha256"]:
+            raise ValueError("원본 영상이 변경되어 내보내기를 중단했습니다. 프로젝트에 사용한 영상을 다시 선택하세요.")
         writer = cv2.VideoWriter(str(partial), cv2.VideoWriter_fourcc(*"mp4v"), v["fps"], (v["width"],v["height"]))
         if not cap.isOpened() or not writer.isOpened():
             raise ValueError("MP4 디코더/인코더를 열 수 없습니다.")
         for i in range(v["frame_count"]):
-            if cancel and cancel.is_set():
-                raise InterruptedError("내보내기를 취소했습니다.")
+            _check_cancelled(cancel)
             ok, frame = cap.read()
             if not ok:
                 raise ValueError(f"내보내기 중 {i}번 프레임 읽기 실패")
@@ -308,6 +317,7 @@ def _write_video(source, partial, project, cancel, progress):
         decoded = 0
         try:
             while True:
+                _check_cancelled(cancel)
                 ok, _ = check.read()
                 if not ok: break
                 decoded += 1

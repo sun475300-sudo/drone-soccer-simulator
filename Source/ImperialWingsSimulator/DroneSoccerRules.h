@@ -30,8 +30,10 @@ public:
     void StartMatch();
     void StartPractice();
     void SetActive(int id, bool active);
+    void ResetMotion(int id);
     void Update(const std::array<Vec3,10>& positions, double dt);
     void Update(const std::array<Vec3,10>& positions,double dt,const std::array<GoalFrame,2>& goals);
+    double UpdateTimedPractice(const std::array<Vec3,10>& positions,double dt,const std::array<GoalFrame,2>& goals,double elapsed);
     int Score(int team) const;
     bool IsOffside(int team) const;
     int Penalties(int team) const;
@@ -53,6 +55,7 @@ private:
     double remaining=0;
     bool havePrevious=false;
     void AdvanceClock(double dt);
+    void UpdateMotion(const std::array<Vec3,10>& positions,double dt,const std::array<GoalFrame,2>& goals,double practiceFraction);
     void ProcessMotion(int id, int attackingTeam, Vec3 from, Vec3 to,bool bodyMoved=true);
     bool TeamRetreated(int team,const std::array<Vec3,10>& positions,double fraction) const;
     void ClearTransits();

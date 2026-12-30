@@ -49,13 +49,13 @@ struct IFileManager {static IFileManager& Get(){static IFileManager M;return M;}
 struct AImperialMatchManager {
     FString FlightLogPath,Notice;
     double LastFlightRecord=0;
-    bool Fail=false;
+    bool Fail=false,bFlightRecordingFailure=false;
     std::vector<std::string> Events;
     bool IsRecordingFlight()const{return !FlightLogPath.IsEmpty();}
     void Log(const FString& V){Notice=V;Events.push_back(V.Value);}
     void ToggleFlightRecording();
     @RETURN@ RecordFlightSample(const FString&){
-        if(Fail){FlightLogPath.Empty();Log(TEXT("Flight recording stopped: could not write to Saved/FlightLogs."));@FAIL@}
+        if(Fail){FlightLogPath.Empty();bFlightRecordingFailure=true;Log(TEXT("Flight recording stopped: could not write to Saved/FlightLogs."));@FAIL@}
         @SUCCESS@
     }
 };
@@ -69,6 +69,7 @@ int main(){
     const bool Inactive=!Start.IsRecordingFlight()&&!Stop.IsRecordingFlight();
     Start.Fail=false;Start.ToggleFlightRecording();const std::string First=Start.FlightLogPath.Value;
     const bool Retry=Start.IsRecordingFlight()&&Start.Notice.Value=="Recording actual controls and physics. F6 stops recording.";
+    const bool Cleared=@CLEARED@;
     Start.ToggleFlightRecording();
     const bool StopSaved=!Start.IsRecordingFlight()&&Start.Notice.Value=="Flight recording saved in Saved/FlightLogs.";
     Start.ToggleFlightRecording();const bool Unique=Start.FlightLogPath.Value!=First;
@@ -76,11 +77,13 @@ int main(){
        <<",\"stop_failure_overwritten\":"<<(StopLie?"true":"false")
        <<",\"failure_stops_recording\":"<<(Inactive?"true":"false")
        <<",\"explicit_retry_starts\":"<<(Retry?"true":"false")
+       <<",\"retry_clears_failure\":"<<(Cleared?"true":"false")
        <<",\"normal_stop_saved\":"<<(StopSaved?"true":"false")
        <<",\"new_file_is_unique\":"<<(Unique?"true":"false")<<"}\n";
-    return Inactive&&Retry&&StopSaved&&Unique&&(@EXPECT@)?0:1;
+    return Inactive&&Retry&&Cleared&&StopSaved&&Unique&&(@EXPECT@)?0:1;
 }
 '''
+    code=code.replace("@CLEARED@","!Start.bFlightRecordingFailure" if "bFlightRecordingFailure" in text else "true")
     code=code.replace("@RETURN@","bool" if returns_bool else "void").replace("@FAIL@","return false;" if returns_bool else "return;").replace("@SUCCESS@","return true;" if returns_bool else "return;").replace("@BODY@",body).replace("@EXPECT@","StartLie&&StopLie" if a.expect_bug else "!StartLie&&!StopLie")
     cpp=out/"actual-toggle-injected.cpp";cpp.write_text(code,encoding="utf-8")
     executable=out/"actual-toggle-injected.exe"

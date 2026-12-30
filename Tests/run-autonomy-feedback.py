@@ -91,7 +91,7 @@ def main():
     data['test_host']={'injected_http_503':interrupted,'upstream':bridge.health(),'child_exit':exit_code,'wall_seconds':round(time.monotonic()-started,3)}
     result.write_text(json.dumps(data,ensure_ascii=False,indent=2)+'\n',encoding='utf-8')
     print('Autonomy feedback:',result,flush=True)
-    for key in ['ok','ten_airborne','ten_landed_disarmed','minimum_separation_m','hold_max_drift_cm','timeout_local_hold','reconnect_does_not_resume','manual_match_auto_rejected']:
+    for key in ['ok','ten_airborne','ten_landed_disarmed','minimum_separation_m','hold_max_drift_cm','timeout_local_hold','reconnect_does_not_resume','manual_takeover_api','manual_match_auto_rejected']:
         print(key,data.get(key),flush=True)
     return 0 if exit_code==0 and data['ok'] and interrupted else 1
 

@@ -29,7 +29,7 @@ Tactics = namedtuple("Tactics", (
     "grip damp"))                                                             # how hard each one steers
 
 
-def referee(before, after, transit, offside, score, penalties, slack=0.0, released=False):
+def referee(before, after, transit, offside, score, penalties, slack=0.0, released=False, offside_fouls=None):
     """MatchRules::Update for fixed goals. Changes transit, offside, score and penalties in place.
 
     released judges like v0.7.15-dev-safety3, which missed goals that touched the rim first.
@@ -59,16 +59,21 @@ def referee(before, after, transit, offside, score, penalties, slack=0.0, releas
 
     # A retreat on an outbound flight precedes the shot. On a return it follows the reverse passage.
     clear_retreat(False)
+    # Match the C++ tolerance at both faces without changing the released game's referee.
+    extent = PASSAGE if released else PASSAGE-1e-9
     for i in range(10):
         for attacking in range(2):
             sign = 1.0-2.0*attacking
             a, b = sign*before[i, 0]-GOAL_X, sign*after[i, 0]-GOAL_X
             own_ring = i//5 != attacking
+            # Returning to the entry side closes this shot, regardless of sample rate.
+            if offside_fouls is not None and i == 5*attacking and b <= -extent:
+                offside_fouls[attacking] = False
             entering = transit[i, attacking, 0] == 0
             if entering:
-                if a <= -PASSAGE < b:
+                if a <= -extent < b:
                     transit[i, attacking, 0], transit[i, attacking, 1] = 1, 1
-                elif a >= PASSAGE > b:
+                elif a >= extent > b:
                     transit[i, attacking, 0], transit[i, attacking, 1] = -1, 1
             direction = transit[i, attacking, 0]
             if direction == 0:
@@ -79,30 +84,32 @@ def referee(before, after, transit, offside, score, penalties, slack=0.0, releas
                     if released:
                         inside = entering and _fits(before[i], after[i], (PASSAGE-a)/(b-a), slack)
                     else:
-                        inside = _enters_opening(before[i], after[i], a, b, slack)
+                        inside = _enters_opening(before[i], after[i], a, b, slack, extent)
                     if inside:
                         penalties[i//5] += 1
                         transit[i, attacking, 1] = 0
             elif not _clear(before[i], after[i], a, b, slack, released):
                 transit[i, attacking, 1] = 0
-            if direction*b >= PASSAGE:
+            if direction*b >= extent:
                 if transit[i, attacking, 1] and not own_ring and i % 5 == 0 and abs(b-a) > 1e-9:
                     team = i//5
                     if direction == 1:
                         if offside[team]:
                             penalties[team] += 1
+                            if offside_fouls is not None:
+                                offside_fouls[team] = True
                         else:
                             score[team] += 1
                     offside[team] = 1
                 transit[i, attacking, 0] = 0
-            elif direction*b <= -PASSAGE:
+            elif direction*b <= -extent:
                 transit[i, attacking, 0] = 0
     clear_retreat(True)
 
 
-def _enters_opening(before, after, a, b, slack):
+def _enters_opening(before, after, a, b, slack, extent):
     """Closest point to the goal axis while the approaching ball overlaps the ring."""
-    start, end = max(0.0, (a-PASSAGE)/(a-b)), min(1.0, (a+PASSAGE)/(a-b))
+    start, end = max(0.0, (a-extent)/(a-b)), min(1.0, (a+extent)/(a-b))
     if start > end:
         return False
     dy, dz = after[1]-before[1], after[2]-before[2]
@@ -262,6 +269,7 @@ class SoccerSet:
         self.time, self.play_from, self.over = -READY_S, None, False
         self.score, self.penalties, self.offside = (np.zeros(2, np.int64) for _ in range(3))
         self.transit = np.zeros((10, 2, 2), np.int64)
+        self.pending_offside_foul = np.zeros(2, bool)
         self.stage, self.clock = np.full(10, READY), np.zeros(10)
         self.side = np.array([1.0, -1.0]*5)
         self.goal, self.speed, self.avoid = np.zeros((10, 3)), np.zeros(10), np.zeros(10)
@@ -277,6 +285,15 @@ class SoccerSet:
         """Discard only the incomplete crossings when a continuous path cannot be observed."""
         self.before = None
         self.transit.fill(0)
+        self.pending_offside_foul.fill(False)
+
+    def anchor_score(self, scoreboard):
+        """Exclude goals outside the active set without losing a required retreat."""
+        if self.earlier is not None:
+            self.offside[scoreboard > self.earlier+self.score] = 1
+        # A late first reading can disprove estimates, but cannot date older goals.
+        self.score[:] = np.minimum(self.score, scoreboard)
+        self.earlier = scoreboard-self.score
 
     def advance(self, dt, p, v, homes, by_hand, tactics, pace, scoreboard=None, *, interval=None):
         """Judge the last movement and choose ten destinations. Returns False once the set is over."""
@@ -294,7 +311,7 @@ class SoccerSet:
             end = self.play_from+SET_S
             self.over = self.time >= end-CLOCK_EPSILON_S
             last = p
-            confirmed = None if self.earlier is None or scoreboard is None else scoreboard-self.earlier
+            confirmed = None if scoreboard is None else self._confirmed_score(scoreboard)
             if self.before is not None:
                 # A sample can straddle the whistle. Judge only the part still in play.
                 last = p if self.time <= end else p+(self.before-p)*((self.time-end)/elapsed)
@@ -306,9 +323,12 @@ class SoccerSet:
                 if confirmed is not None:
                     # A conservative retreat after a near miss cannot invalidate an accepted goal.
                     self.offside[confirmed > self.score] = 0
-                referee(self.before, last, self.transit, self.offside, count, self.penalties, 0.03, by_hand is None)
+                referee(self.before, last, self.transit, self.offside, count, self.penalties,
+                        0.03, by_hand is None, self.pending_offside_foul)
             if confirmed is not None:
                 self._sync_score(confirmed, last)
+            elif self.before is None and self.earlier is not None:
+                self._sync_score(self.score, last)
             if self.over:
                 self.time = end
             else:
@@ -318,13 +338,31 @@ class SoccerSet:
         self.before = p.copy()
         return not self.over
 
+    def observe_partial_score(self, scoreboard):
+        """The score can be complete even when some positions are missing."""
+        if self.play_from is None:
+            self.earlier = scoreboard
+        else:
+            self._sync_score(self._confirmed_score(scoreboard), None)
+
+    def _confirmed_score(self, scoreboard):
+        if self.earlier is None:
+            self.anchor_score(scoreboard)
+        confirmed = scoreboard-self.earlier
+        # A displaced ring may confirm the same shot after nominal clearance.
+        # Never undo a defender's own-ring penalty or a previous attempt.
+        scored = confirmed > self.score
+        self.penalties[scored & self.pending_offside_foul] -= 1
+        self.pending_offside_foul[scored] = False
+        return confirmed
+
     def _sync_score(self, score, p):
         # The game sees moving goals and frames the bridge can miss. Retreat on a confirmed goal.
         for team in range(2):
-            if score[team] > self.score[team]:
+            if score[team] > self.score[team] or (self.before is None and self.offside[team]):
                 striker = team*5
-                x = (1-2*team)*p[striker:striker+5, 0]
-                self.offside[team] = np.any(x+BALL >= -1e-9)
+                # A partial roster cannot prove that everyone has returned.
+                self.offside[team] = p is None or np.any((1-2*team)*p[striker:striker+5, 0]+BALL >= -1e-9)
                 if self.transit[striker, team, 0] == 1:
                     # Clearing the fixed plane later is still the same shot.
                     self.transit[striker, team] = 0

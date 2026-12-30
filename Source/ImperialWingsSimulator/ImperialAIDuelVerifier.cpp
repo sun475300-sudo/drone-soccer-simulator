@@ -175,11 +175,16 @@ void AImperialAIDuelVerifier::Tick(float Dt)
         if(Interrupted&&Age>=8&&M->IsAIPracticeActive()&&!M->IsAILanding())M->StopAIPractice();
         if(M->IsAIPracticeActive()&&Age<215)return;
         Check(TEXT("bounded session stop lands all AI"),!M->IsAIPracticeActive()&&(Interrupted?(Age>=8&&Age<35):(Age>=180&&Age<215)),Age);
+        Check(TEXT("closed duel no longer asks either team to retreat"),M->IsAIDuelFinished()&&!M->IsOffside(0)&&!M->IsOffside(1));
         const auto& R=M->GetAIResult();if(!Interrupted)Check(TEXT("AI striker physically scores twice with own-half retreat"),M->GetScore(1)>=2&&M->GetAIAttackCycles()>=1&&bSawRetreat,M->GetScore(1));
         Check(TEXT("player ownership and inactive roster preserved"),bPlayerSafe&&bRosterSafe&&bFinite);
         bool Landed=true;for(int32 I=5;I<5+Count;++I)Landed&=!M->GetDrone(I)->IsArmed()&&M->GetDrone(I)->GetAltitudeMeters()<.32;
         Check(TEXT("all AI physically on floor with motors stopped"),Landed);
         Check(TEXT("duel result has real score winner time limit and landing"),R.bSaved&&R.bTestSession&&R.Settings.Duel&&R.Settings.Count==Count&&R.Goals==0&&R.OpponentGoals==M->GetScore(1)&&R.StopReason==(Interrupted?TEXT("manual_stop"):TEXT("time_limit"))&&R.CompletionReason==TEXT("landed")&&FString(R.Outcome())==(Interrupted?TEXT("INTERRUPTED"):TEXT("RED WINS")));
+        const double Limit=drone_soccer::RuleProfileFIDA40::SetSeconds;
+        Check(TEXT("duel clock stops at the saved practice time, excluding landing"),
+            FMath::Abs(Limit-M->GetElapsed()-R.PracticeSeconds)<1.e-6&&
+            (Interrupted?R.PracticeSeconds<Limit:R.PracticeSeconds==Limit),R.PracticeSeconds);
         FinishPerformance(*M,*Striker);
         if(M->IsRecordingFlight())M->ToggleFlightRecording();
         const uint64 Command=M->GetGuidanceCommand();
