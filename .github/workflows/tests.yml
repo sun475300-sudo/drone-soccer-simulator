@@ -82,7 +82,7 @@ jobs:
           & Saved\guidance\frozen\Guidance\ImperialGuidance.exe --ready-file ready.json --test-lifetime 3
           $ready = Get-Content ready.json -Raw | ConvertFrom-Json
           if ($ready.play -ne 'soccer' -or $ready.rival_levels -lt 2) { throw 'unexpected guidance program' }
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: Guidance-Windows
           path: Saved/guidance/frozen
