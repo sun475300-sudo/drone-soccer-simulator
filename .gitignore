@@ -16,6 +16,7 @@ Saved/
 *.xcuserstate
 Content/Developers/
 dist/
+/node_modules/
 .venv/
 SimulatorEnvironment.local.json
 Tests/build/

@@ -60,6 +60,8 @@ private:
     void DrawTextDetail();
     TArray<FString> WrapRaw(const FString& Value, float Size, float Width) const;
     int32 ButtonPriority = 10;
+    bool IsReadOnlyView() const;
+    bool IsBlockedInReadOnlyView(FName Name) const;
     AImperialMatchManager* FindMatch();
     UImperialRadioSubsystem* GetRadio() const;
     AImperialPresentationEffects* GetPresentation();

@@ -15,3 +15,22 @@ test('duplicate IDs rejected',()=>{const p=valid();p.tracks.push(p.tracks[0]);as
 test('backward time rejected',()=>{const p=valid();p.tracks[0].points.push({...p.tracks[0].points[0],t:0});assert.throws(()=>C.validateProject(p));});
 test('unknown project rejected',()=>{assert.throws(()=>C.validateProject({}));});
 test('oversized team list rejected',()=>{const p=valid();p.tracks=Array(11).fill(p.tracks[0]);assert.throws(()=>C.validateProject(p));});
+test('video fingerprints include middle blocks without reading the file at once',async()=>{
+ const size=4*1024*1024;
+ function sample(middle){
+  const file=new Blob([new Uint8Array(size),middle,new Uint8Array(size)]);
+  return {size:file.size,slice(start,end){
+   assert.ok(end-start<=size);
+   return file.slice(start,end);
+  }};
+ }
+ const a=await C.videoFingerprint(sample('a')),b=await C.videoFingerprint(sample('b'));
+ assert.notEqual(a,b);
+ assert.equal(a,await C.videoFingerprint(sample('a')));
+});
+test('invalid fingerprint is not treated as a legacy project',()=>{
+ for(const fingerprint of ['',null,'sha256-blocks-v1:bad']){
+  const p=valid();p.video.fingerprint=fingerprint;
+  assert.throws(()=>C.validateProject(p),/영상 식별/);
+ }
+});

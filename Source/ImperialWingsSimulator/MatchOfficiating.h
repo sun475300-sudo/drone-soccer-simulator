@@ -350,7 +350,7 @@ public:
         if(!CanAppendRevisions(1U))return Rejection::RevisionCapacityExceeded;
         Candidate->Status=CandidateStatus::Approved;
         AppendRevision(RevisionKind::CandidateApproved,CandidateId,Candidate->ScoringTeam,Candidate->SetIndex,Reason);
-        RecomputeCommittedOutcomes();
+        UpdateSetProgress();
         return Rejection::None;
     }
 
@@ -366,7 +366,7 @@ public:
         if(!CanAppendRevisions(1U))return Rejection::RevisionCapacityExceeded;
         Candidate->Status=CandidateStatus::Cancelled;
         AppendRevision(RevisionKind::CandidateCancelled,CandidateId,Candidate->ScoringTeam,Candidate->SetIndex,Reason);
-        RecomputeCommittedOutcomes();
+        UpdateSetProgress();
         return Rejection::None;
     }
 
@@ -574,7 +574,7 @@ public:
             Set.Outcome=OutcomeForWinner(OtherTeam(ForfeitingTeam));
             Set.Forfeited=true;
             AppendRevision(RevisionKind::SetForfeitDeclared,0U,ForfeitingTeam,CurrentSet,Reason);
-            CompleteCurrentSet();
+            UpdateSetProgress();
             return Rejection::None;
         }
 
@@ -601,7 +601,7 @@ public:
         Set.Outcome=ComputeScoreOutcome(CurrentSet);
         Set.Status=SetStatus::Committed;
         AppendRevision(RevisionKind::SetCommitted,0U,Team::Blue,CurrentSet,Reason);
-        CompleteCurrentSet();
+        UpdateSetProgress();
         return Rejection::None;
     }
 
@@ -932,31 +932,31 @@ private:
             if(Set.Outcome==SetOutcome::Undecided)return MatchOutcome::Undecided;
             if(Set.Outcome==SetOutcome::BlueWin)++BlueWins;
             if(Set.Outcome==SetOutcome::RedWin)++RedWins;
-            if(BlueWins>=2)return MatchOutcome::BlueWin;
-            if(RedWins>=2)return MatchOutcome::RedWin;
         }
+        // Reopening a three-set match can restore an early win while a later goal is under review.
+        if(BlueWins>=2)return MatchOutcome::BlueWin;
+        if(RedWins>=2)return MatchOutcome::RedWin;
         if(CommittedSets<MaximumSets)return MatchOutcome::Undecided;
         if(BlueWins>RedWins)return MatchOutcome::BlueWin;
         if(RedWins>BlueWins)return MatchOutcome::RedWin;
         return MatchOutcome::Draw;
     }
 
-    void CompleteCurrentSet()
+    void UpdateSetProgress()
     {
         RecomputeCommittedOutcomes();
-        const MatchOutcome Outcome=DetermineMatchOutcome();
-        if(Outcome!=MatchOutcome::Undecided)
+        const SetStatus Status=Sets[CurrentSet].Status;
+        if(Status!=SetStatus::Committed&&Status!=SetStatus::Forfeited)return;
+        if(CurrentOutcome!=MatchOutcome::Undecided||CurrentSet+1U>=MaximumSets)
         {
             State=MatchState::AwaitingFinalization;
-            CurrentOutcome=Outcome;
             return;
         }
+        // A correction can undo a two-set win. Resolve every review before resuming play.
+        for(const auto& Set:Sets)
+            if(Set.Status==SetStatus::Committed&&Set.Outcome==SetOutcome::Undecided)return;
         ++CurrentSet;
-        if(CurrentSet>=MaximumSets)
-        {
-            State=MatchState::AwaitingFinalization;
-            return;
-        }
+        CorrectionsOpen=false;
         State=MatchState::InProgress;
     }
 };

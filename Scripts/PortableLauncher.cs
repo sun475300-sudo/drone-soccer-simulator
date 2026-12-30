@@ -100,7 +100,7 @@ internal static class PortableLauncher
                 MessageBox.Show("자율 훈련 연결을 시작하지 못했습니다. 수동 키보드·USB 조종은 사용할 수 있습니다.\n진단 폴더: "+run,"Imperial Wings",MessageBoxButtons.OK,MessageBoxIcon.Information);
             string options="-windowed -ResX=1600 -ResY=1000 -ForceRes -NoScreenMessages -SaveToUserDir -ImperialDataDir="+Quote(Data);
             if(engineUserDirectory!=null)options+=" -UserDir="+Quote(engineUserDirectory);
-            // Isolated unused loopback port means an unrelated old bridge is never adopted.
+            if(bridgeUrl==null)options+=" -ImperialManualOnly";
             options+=" -ImperialBridgeUrl="+(bridgeUrl??"http://127.0.0.1:1");
             if(!File.Exists(Path.Combine(Data,"Config","VisualQuality.txt")))options+=" -ImperialVisualQuality=Balanced";
             if(Array.IndexOf(args,"--setup-radio")>=0)options+=" -ImperialSetupRadio";

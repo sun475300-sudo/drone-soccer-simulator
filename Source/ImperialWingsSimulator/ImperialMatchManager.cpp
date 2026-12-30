@@ -79,7 +79,8 @@ void AImperialMatchManager::BeginPlay()
     double FixtureFPS=0;
     if((bSmoke||bAngleSmoke||bContactSmoke||bViewSmoke||FParse::Param(FCommandLine::Get(),TEXT("ImperialAIRecoverySmoke"))||FParse::Param(FCommandLine::Get(),TEXT("ImperialAIDuelSmoke"))||FParse::Param(FCommandLine::Get(),TEXT("ImperialAIMotionSmoke"))||FParse::Param(FCommandLine::Get(),TEXT("ImperialAIResultsSmoke"))||FParse::Param(FCommandLine::Get(),TEXT("ImperialAIPracticeSmoke"))||FParse::Param(FCommandLine::Get(),TEXT("ImperialPowerSmoke"))||FParse::Param(FCommandLine::Get(),TEXT("ImperialThrottleSmoke")))&&FParse::Param(FCommandLine::Get(),TEXT("UseFixedTimeStep"))&&FParse::Value(FCommandLine::Get(),TEXT("FPS="),FixtureFPS)&&FixtureFPS>=20&&FixtureFPS<=240)
     {FApp::SetFixedDeltaTime(1./FixtureFPS);FApp::SetUseFixedTimeStep(true);}
-    bDemo=FParse::Param(FCommandLine::Get(),TEXT("ImperialDemo"));
+    bUseGuidance=!FParse::Param(FCommandLine::Get(),TEXT("ImperialManualOnly"))&&!FParse::Param(FCommandLine::Get(),TEXT("ImperialTimeSmoke"));
+    bDemo=bUseGuidance&&FParse::Param(FCommandLine::Get(),TEXT("ImperialDemo"));
     FParse::Value(FCommandLine::Get(),TEXT("ImperialCapture="),CaptureFile);
     FParse::Value(FCommandLine::Get(),TEXT("ImperialCaptureTime="),CaptureAt);
     FParse::Value(FCommandLine::Get(),TEXT("ImperialResult="),SmokeResultFile);
@@ -148,6 +149,7 @@ void AImperialMatchManager::Log(const FString& Message){Notice=Message;Events.Ad
 void AImperialMatchManager::LaunchSwarm()
 {
     if(IsAIPracticeActive()){Log(TEXT("Stop AI practice or RESET before starting a fleet mission."));return;}
+    if(IsAIDuelFinished()){Log(GetModeName());return;}
     if(!IsAutonomyAllowed()){Log(TEXT("Autonomous guidance is available in practice mode. Reset to practice first."));return;}
     if(!bConnected){Log(TEXT("SDACS bridge offline. Run ImperialWings.cmd to start the local planner."));return;}
     AdvanceGuidanceCommand();Mode=EImperialMode::Mission;
@@ -225,7 +227,7 @@ void AImperialMatchManager::Tick(float Dt)
     }
     const double WallNow=FPlatformTime::Seconds();
     if(GuidanceWindow.Expired(WallNow))CancelPendingGuidance();
-    if(!bRequestPending&&!bSmoke&&!bAngleSmoke&&!bContactSmoke&&!bViewSmoke&&(LastRequestWallTime==0||WallNow-LastRequestWallTime>=.1))RequestGuidance();
+    if(bUseGuidance&&!bRequestPending&&!bSmoke&&!bAngleSmoke&&!bContactSmoke&&!bViewSmoke&&(LastRequestWallTime==0||WallNow-LastRequestWallTime>=.1))RequestGuidance();
     if(bDemo&&!bDemoStarted&&bConnected&&Elapsed>2){bDemoStarted=true;LaunchSwarm();}
     if(bConnected&&WallNow-LastResponse>2){bConnected=false;if(Mode==EImperialMode::Mission||Mode==EImperialMode::Returning)HoldFleet();Log(TEXT("SDACS timeout. Local hold; reconnect does not resume mission or return."));}
     UpdateScoring();if(bSmoke&&!bSmokeDone)SmokeTick();
@@ -296,12 +298,15 @@ void AImperialMatchManager::UpdateScoring()
     std::array<drone_soccer::Vec3,10> Poses;
     for(int32 I=0;I<Drones.Num();++I){FVector P=Drones[I]->GetActorLocation()/100.;Poses[I]={P.X,P.Y,P.Z};}
     const int Before=Rules.Score(0)+Rules.Score(1);const auto Phase=Rules.GetPhase();
+    const int PriorPenalties=Rules.Penalties(0)+Rules.Penalties(1);
     auto Frames=drone_soccer::NominalGoalFrames();
     if(auto* Arena=Cast<APrototypeArenaBuilder>(UGameplayStatics::GetActorOfClass(GetWorld(),APrototypeArenaBuilder::StaticClass())))
         for(int32 I=0;I<2;++I)if(const auto* Goal=Arena->GetGoal(I))
         {const FVector C=Goal->GetCentre()/100.;const FQuat Q=Goal->GetRingRotation();const FVector N=Q.GetAxisX(),S=Q.GetAxisY(),U=Q.GetAxisZ();Frames[I].center={C.X,C.Y,C.Z};Frames[I].normal={N.X,N.Y,N.Z};Frames[I].side={S.X,S.Y,S.Z};Frames[I].up={U.X,U.Y,U.Z};}
     Rules.Update(Poses,GetWorld()->GetDeltaSeconds(),Frames);
     if(Rules.Score(0)+Rules.Score(1)>Before)Log(FString::Printf(TEXT("GOAL! Blue %d : %d Red. Scoring team must all retreat."),Rules.Score(0),Rules.Score(1)));
+    if(Rules.Penalties(0)+Rules.Penalties(1)>PriorPenalties)
+        Log(FString::Printf(TEXT("PENALTIES / BLUE %d / RED %d"),Rules.Penalties(0),Rules.Penalties(1)));
     if(auto* Arena=Cast<APrototypeArenaBuilder>(UGameplayStatics::GetActorOfClass(GetWorld(),APrototypeArenaBuilder::StaticClass()))){Arena->SetGoalSignal(1,Rules.IsOffside(0));Arena->SetGoalSignal(0,Rules.IsOffside(1));}
     HandleMatchPhaseTransition(Phase);
 }
@@ -349,6 +354,8 @@ bool AImperialMatchManager::ExportTelemetry()
     auto* Visuals=Cast<AImperialPresentationEffects>(UGameplayStatics::GetActorOfClass(GetWorld(),AImperialPresentationEffects::StaticClass()));
     const auto N=[](double Value){return FString::Printf(TEXT("%.6f"),Value);};
     const auto B=[](bool Value){return Value?TEXT("1"):TEXT("0");};
+    const FString Scoreboard=FString::Printf(TEXT("%d,%d,%d,%d,%d,%d,%d"),Rules.CurrentSet(),
+        Rules.Score(0),Rules.Score(1),Rules.Penalties(0),Rules.Penalties(1),Rules.IsOffside(0)?1:0,Rules.IsOffside(1)?1:0);
     FString CSV=TEXT("id,team,armed,autonomous,x_m,y_m,z_m,speed_mps,throttle,mode,sdacs_connected,input_source,selected,camera_view,radio_connected,radio_calibrated,radio_enabled,battery_soc,battery_v,net_deflection_m,radio_setup_phase,radio_setup_channel,radio_setup_samples,radio_device_id,build_version,build_commit,build_source_sha256,build_utc,guidance_session,guidance_command,flight_mode,tilt_deg,roll_deg,pitch_deg,yaw_deg,angle_limit_deg,role,home_x_m,home_y_m,pad_x_m,pad_y_m,pilot_x_m,pilot_y_m\n");
     for(int32 I=0;I<Drones.Num();++I)
     {
@@ -364,12 +371,13 @@ bool AImperialMatchManager::ExportTelemetry()
             D->GetFlightModeName(),N(D->GetTiltDegrees()),N(Rotation.Roll),N(Rotation.Pitch),N(Rotation.Yaw),N(D->GetAngleLimitDegrees()),ImperialSoccerLayout::RoleName(D->GetPlayerRole()),
             N(Homes[I].X/100.),N(Homes[I].Y/100.),N(Pad.X),N(Pad.Y),N(Station.X),N(Station.Y)};
         const auto* HUD=Pilot?Cast<AImperialHUD>(Pilot->GetHUD()):nullptr;
-        if(I==0)CSV.ReplaceInline(TEXT("pilot_y_m\n"),TEXT("pilot_y_m,visual_quality,dust_capacity,radio_panel_open,flight_recording,radio_roll,radio_pitch,radio_yaw,radio_throttle,guard_integrity_pct,guard_impact_count,guard_impact_work_j,blue_goal_sway_cm,red_goal_sway_cm,camera_role,camera_x_m,camera_y_m,camera_z_m,photoreal_equipment\n"));
+        if(I==0)CSV.ReplaceInline(TEXT("pilot_y_m\n"),TEXT("pilot_y_m,visual_quality,dust_capacity,radio_panel_open,flight_recording,radio_roll,radio_pitch,radio_yaw,radio_throttle,guard_integrity_pct,guard_impact_count,guard_impact_work_j,blue_goal_sway_cm,red_goal_sway_cm,camera_role,camera_x_m,camera_y_m,camera_z_m,photoreal_equipment,hud_id,set_number,blue_score,red_score,blue_penalties,red_penalties,blue_offside,red_offside\n"));
         const FVector Camera=Pilot?Pilot->GetRoleCameraPosition()/100.:FVector::ZeroVector;
         const float BlueSway=Arena&&Arena->GetGoal(0)?Arena->GetGoal(0)->GetSwayCm():0,RedSway=Arena&&Arena->GetGoal(1)?Arena->GetGoal(1)->GetSwayCm():0;
-        CSV+=FString::Join(Row,TEXT(","))+FString::Printf(TEXT(",%s,%d,%d,%d,%.6f,%.6f,%.6f,%.6f,%.3f,%d,%.4f,%.3f,%.3f,%s,%.4f,%.4f,%.4f,%d\n"),Visuals?*Visuals->GetQualityName():TEXT("Unavailable"),Visuals?Visuals->GetDustCapacity():0,
+        CSV+=FString::Join(Row,TEXT(","))+FString::Printf(TEXT(",%s,%d,%d,%d,%.6f,%.6f,%.6f,%.6f,%.3f,%d,%.4f,%.3f,%.3f,%s,%.4f,%.4f,%.4f,%d,%s,%s\n"),Visuals?*Visuals->GetQualityName():TEXT("Unavailable"),Visuals?Visuals->GetDustCapacity():0,
             HUD&&HUD->IsRadioPanelOpen()?1:0,IsRecordingFlight()?1:0,Radio?Radio->GetNormalizedRoll():0.f,Radio?Radio->GetNormalizedPitch():0.f,Radio?Radio->GetNormalizedYaw():0.f,Radio?Radio->GetThrottle():0.f,
-            D->GetGuardIntegrityPercent(),D->GetGuardImpactCount(),D->GetGuardImpactWorkJ(),BlueSway,RedSway,Pilot?*Pilot->GetCameraRoleName():TEXT("NONE"),Camera.X,Camera.Y,Camera.Z,D->HasPhotorealEquipment()?1:0);
+            D->GetGuardIntegrityPercent(),D->GetGuardImpactCount(),D->GetGuardImpactWorkJ(),BlueSway,RedSway,Pilot?*Pilot->GetCameraRoleName():TEXT("NONE"),Camera.X,Camera.Y,Camera.Z,D->HasPhotorealEquipment()?1:0,
+            *ImperialSoccerLayout::UnitName(I),*Scoreboard);
     }
     bool Ok=FFileHelper::SaveStringToFile(CSV,*File,FFileHelper::EEncodingOptions::ForceUTF8WithoutBOM);Log(Ok?TEXT("Telemetry CSV exported to Saved/Reports."):TEXT("Telemetry export failed."));return Ok;
 }
@@ -394,6 +402,10 @@ bool AImperialMatchManager::RecordFlightSample(const FString& Event)
     Root->SetNumberField(TEXT("game_s"),Elapsed);Root->SetNumberField(TEXT("selected"),Selected);
     Root->SetStringField(TEXT("source_sha256"),ImperialBuildInfo::SourceHash());
     Root->SetObjectField(TEXT("timing"),SimulationTime.Json());
+    Root->SetNumberField(TEXT("set_number"),Rules.CurrentSet());
+    Root->SetArrayField(TEXT("score"),{MakeShared<FJsonValueNumber>(Rules.Score(0)),MakeShared<FJsonValueNumber>(Rules.Score(1))});
+    Root->SetArrayField(TEXT("penalties"),{MakeShared<FJsonValueNumber>(Rules.Penalties(0)),MakeShared<FJsonValueNumber>(Rules.Penalties(1))});
+    Root->SetArrayField(TEXT("offside"),{MakeShared<FJsonValueBoolean>(Rules.IsOffside(0)),MakeShared<FJsonValueBoolean>(Rules.IsOffside(1))});
     auto AI=MakeShared<FJsonObject>();AI->SetBoolField(TEXT("active"),IsAIPracticeActive());AI->SetBoolField(TEXT("landing"),IsAILanding());
     AI->SetNumberField(TEXT("opponents"),AISettings.Count);AI->SetNumberField(TEXT("defenders"),AISettings.DefenderCount());AI->SetNumberField(TEXT("difficulty"),AISettings.Difficulty);AI->SetNumberField(TEXT("seed"),AISettings.Seed);
     AI->SetBoolField(TEXT("duel"),AISettings.Duel);AI->SetNumberField(TEXT("attack_phase"),GetAIAttackPhase());AI->SetNumberField(TEXT("attack_cycles"),GetAIAttackCycles());AI->SetNumberField(TEXT("recovery_attempts"),GetAIRecoveryAttempts());AI->SetNumberField(TEXT("recovering"),GetAIRecoveringCount());AI->SetNumberField(TEXT("decisions"),AIPlanner.DecisionCount());AI->SetNumberField(TEXT("age_s"),AIAge);Root->SetObjectField(TEXT("ai_practice"),AI);
@@ -405,6 +417,7 @@ bool AImperialMatchManager::RecordFlightSample(const FString& Event)
     {
         auto* D=Drones[I].Get();auto Row=MakeShared<FJsonObject>();
         Row->SetNumberField(TEXT("id"),I);Row->SetBoolField(TEXT("armed"),D->IsArmed());Row->SetBoolField(TEXT("autonomous"),D->IsAutonomousEnabled());
+        Row->SetStringField(TEXT("hud_id"),ImperialSoccerLayout::UnitName(I));
         Row->SetStringField(TEXT("input_source"),D->GetInputSource());Row->SetStringField(TEXT("flight_mode"),D->GetFlightModeName());
         Row->SetArrayField(TEXT("position_m"),JsonVector(D->GetActorLocation()/100.));Row->SetNumberField(TEXT("speed_mps"),D->GetFlightSpeed());
         Row->SetArrayField(TEXT("autonomous_target_m"),JsonVector(D->GetAutonomousTarget()/100.));

@@ -94,7 +94,23 @@ void AImperialAIPracticeVerifier::Tick(float Dt)
         if(!H->IsAIPracticePanelOpen())H->ToggleAIPracticePanel();
         const auto Previous=M->GetAISettings();H->NotifyHitBoxClick(TEXT("AI_Count4"));H->NotifyHitBoxClick(TEXT("AI_Hard"));H->NotifyHitBoxClick(TEXT("AI_Seed"));
         Check(TEXT("running configuration locked"),M->GetAISettings().Count==Previous.Count&&M->GetAISettings().Difficulty==Previous.Difficulty&&M->GetAISettings().Seed==Previous.Seed);
-        H->NotifyHitBoxClick(TEXT("AI_Stop"));H->NotifyHitBoxClick(TEXT("AI_Close"));
+        if(Case==0)
+        {
+            H->NotifyHitBoxClick(TEXT("AI_Close"));
+            auto* Player=M->GetSelectedDrone();
+            const bool Armed=Player->SetArmed(true);
+            const uint64 Generation=PC->GetInputContextGeneration();
+            const auto StillManual=[&](){return Armed&&Player->IsArmed()&&!Player->IsAutonomousEnabled()&&
+                !H->IsPilotMenuOpen()&&PC->GetInputContextGeneration()==Generation;};
+            H->NotifyHitBoxClick(TEXT("AI_Open"));
+            Check(TEXT("queued settings click cannot interrupt manual AI practice"),StillManual()&&!M->IsAILanding());
+            H->NotifyHitBoxClick(TEXT("AI_StopFlight"));
+            Check(TEXT("direct AI stop preserves armed pilot and input context"),StillManual()&&M->IsAILanding());
+            H->NotifyHitBoxClick(TEXT("AI_StopFlight"));H->NotifyHitBoxClick(TEXT("AI_Open"));
+            Check(TEXT("repeated clicks during AI landing preserve manual control"),StillManual()&&M->IsAILanding());
+            Player->SetArmed(false);
+        }
+        else {H->NotifyHitBoxClick(TEXT("AI_Stop"));H->NotifyHitBoxClick(TEXT("AI_Close"));}
         Check(TEXT("stop begins landing without teleport or instant motor cut"),M->IsAILanding()&&M->GetDrone(6)->IsArmed()&&M->GetDrone(6)->GetActorLocation().Z>70);
         Stage=3;Age=0;return;
     }

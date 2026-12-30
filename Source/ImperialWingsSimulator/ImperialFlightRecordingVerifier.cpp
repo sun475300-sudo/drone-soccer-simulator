@@ -1,6 +1,7 @@
 #include "ImperialFlightRecordingVerifier.h"
 #include "ImperialMatchManager.h"
 #include "ImperialBuildInfo.h"
+#include "ImperialSoccerLayout.h"
 #include "ImperialUserData.h"
 #include "ImperialRadioSubsystem.h"
 #include "SoccerDronePawn.h"
@@ -96,6 +97,23 @@ bool AImperialFlightRecordingVerifier::HasEvents(const FString& Path,bool StopEx
         FString Event,Hash;const TArray<TSharedPtr<FJsonValue>>* Aircraft=nullptr;
         if(!R->TryGetStringField(TEXT("event"),Event)||!R->TryGetStringField(TEXT("source_sha256"),Hash)||
             Hash!=ImperialBuildInfo::SourceHash()||!R->TryGetArrayField(TEXT("aircraft"),Aircraft)||Aircraft->Num()!=10)return false;
+        for(int32 Slot=0;Slot<Aircraft->Num();++Slot)
+        {
+            const auto& Item=(*Aircraft)[Slot];
+            if(!Item.IsValid()||Item->Type!=EJson::Object)return false;
+            const auto Body=Item->AsObject();
+            FString Label;double Id=0;
+            if(!Body.IsValid()||!Body->TryGetNumberField(TEXT("id"),Id)||Id!=Slot||
+               !Body->TryGetStringField(TEXT("hud_id"),Label)||Label!=ImperialSoccerLayout::UnitName(Slot))return false;
+        }
+        if(!R->HasTypedField<EJson::Number>(TEXT("set_number")))return false;
+        for(const TCHAR* Key:{TEXT("score"),TEXT("penalties"),TEXT("offside")})
+        {
+            const TArray<TSharedPtr<FJsonValue>>* Teams=nullptr;
+            if(!R->TryGetArrayField(Key,Teams)||Teams->Num()!=2)return false;
+            const EJson Type=FCString::Strcmp(Key,TEXT("offside"))==0?EJson::Boolean:EJson::Number;
+            for(const auto& Value:*Teams)if(!Value.IsValid()||Value->Type!=Type)return false;
+        }
         if(I==0)First=Event;Last=Event;
     }
     return First==TEXT("start")&&(StopExpected?Last==TEXT("stop"):Last!=TEXT("stop"));

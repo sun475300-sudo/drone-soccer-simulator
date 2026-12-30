@@ -1,5 +1,6 @@
 from __future__ import annotations
 import concurrent.futures
+import io
 import json
 import os
 import pathlib
@@ -83,6 +84,17 @@ class BridgeTests(unittest.TestCase):
         return {**request_payload(mode), "protocol_version": 2, "session_id": session,
                 "command_id": command, "request_id": request}
 
+    def test_ninth_to_tenth_aircraft_starts_soccer_in_the_same_command(self):
+        with mock.patch.object(self.bridge, "play", "soccer"):
+            partial = self.versioned()
+            partial["drones"].pop()
+            self.assertNotIn("soccer", self.post("/step", partial))
+            for sequence, time_s in ((2, -9.9), (3, -9.8)):
+                result = self.post("/step", self.versioned(request=sequence))
+                self.assertEqual(result["soccer"]["time_s"], time_s)
+                self.assertEqual(len(result["targets"]), 10)
+                self.assertEqual({t["stage"] for t in result["targets"]}, {"ready"})
+
     def test_versioned_correlation_and_superseded_commands(self):
         mission=self.versioned()
         first=self.post("/step", mission)
@@ -151,6 +163,19 @@ class BridgeTests(unittest.TestCase):
             self.assertEqual(caught.exception.code,400)
         self.assertEqual(self.bridge.requests,2)
 
+    def test_invalid_sample_intervals_do_not_consume_a_request(self):
+        for dt, interval in ((.1, None), (.1, True), (.1, "0.1"), (.1, float("nan")), (.5, float("inf")),
+                             (.001, 0), (.001, -.1), (.1, .8), (.5, 2.01)):
+            with self.subTest(interval=interval):
+                with self.assertRaises(urllib.error.HTTPError) as caught:
+                    self.post("/step", {**self.versioned(), "dt": dt, "sample_interval_s": interval})
+                self.assertEqual(caught.exception.code, 400)
+        self.assertEqual(self.bridge.requests, 0)
+        with mock.patch.object(self.bridge.apf, "force_to_velocity", wraps=self.bridge.apf.force_to_velocity) as steer:
+            self.post("/step", {**self.versioned(), "dt": .5, "sample_interval_s": 1.0})
+            self.assertEqual(steer.call_count, 10)
+            self.assertTrue(all(call.args[2] == .5 for call in steer.call_args_list))
+
     def test_validation_and_no_fallback(self):
         invalid = []
         for field, value in [("dt", -1), ("dt", float("nan")), ("dt", True), ("mode", "invented"), ("drones", []),
@@ -183,6 +208,25 @@ class BridgeTests(unittest.TestCase):
                 self.post("/step", request_payload())
                 self.assertEqual(forces.call_count, 1)
                 self.assertEqual(velocities.call_count, 10)
+
+    def test_disconnect_does_not_send_a_second_response(self):
+        for failure in ([None, BrokenPipeError()], [ConnectionResetError()], [ConnectionAbortedError()]):
+            with self.subTest(failure=failure[-1].__class__.__name__):
+                handler = make_handler(self.bridge)
+                request = handler.__new__(handler)
+                request.path, request.request_version = "/step", "HTTP/1.0"
+                request.requestline = "POST /step HTTP/1.0"
+                data = json.dumps(request_payload()).encode()
+                request.headers = {"Content-Length": str(len(data))}
+                request.rfile = io.BytesIO(data)
+                request.wfile = mock.Mock()
+                request.wfile.write.side_effect = failure
+                with mock.patch("sys.stderr", new_callable=io.StringIO) as log:
+                    request.do_POST()
+                self.assertEqual(request.wfile.write.call_count, len(failure))
+                self.assertTrue(request.close_connection)
+                self.assertIn("client disconnected during HTTP 200", log.getvalue())
+                self.assertNotIn("bridge error", log.getvalue())
 
     def test_modes_waypoints_and_reset(self):
         payload = request_payload()

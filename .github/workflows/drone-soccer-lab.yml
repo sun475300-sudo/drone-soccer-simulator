@@ -33,7 +33,7 @@ jobs:
         run: |
           go test -v ./...
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          node --test tests/core.test.cjs
+          node --test tests/core.test.cjs tests/app.test.cjs
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Build standalone Windows EXE
         run: |

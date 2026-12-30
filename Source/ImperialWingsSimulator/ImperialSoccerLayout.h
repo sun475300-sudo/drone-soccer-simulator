@@ -5,6 +5,7 @@
 // mirrored training layout keeps the Striker at the middle of each starting line.
 namespace ImperialSoccerLayout
 {
+inline FString UnitName(int32 Id) { return FString::Printf(TEXT("%s-%02d"), Id < 5 ? TEXT("IW") : TEXT("WG"), Id % 5 + 1); }
 inline const TCHAR* RoleName(int32 Role)
 {
     static const TCHAR* Names[]={TEXT("STRIKER"),TEXT("GUIDE"),TEXT("LIBERO"),TEXT("SWEEPER"),TEXT("KEEPER")};

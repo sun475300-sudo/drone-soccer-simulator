@@ -41,10 +41,22 @@ function metric(points,width,height,maxGap=.30){
 }
 function csvCell(v){let s=v===null||v===undefined?'':String(v);if(/^[=+@\t\r]/.test(s)||/^-[^\d.]/.test(s))s="'"+s;return '"'+s.replace(/"/g,'""')+'"';}
 function csv(rows){return '\uFEFF'+rows.map(r=>r.map(csvCell).join(',')).join('\r\n');}
+async function videoFingerprint(file){
+ // v1 hashes consecutive 4 MiB blocks, then their ordered binary digests.
+ const blockSize=4*1024*1024,blocks=new Uint8Array(Math.ceil(file.size/blockSize)*32);
+ for(let offset=0;offset<file.size;offset+=blockSize){
+  const data=await file.slice(offset,offset+blockSize).arrayBuffer();
+  const digest=await crypto.subtle.digest('SHA-256',data);
+  blocks.set(new Uint8Array(digest),offset/blockSize*32);
+ }
+ const digest=new Uint8Array(await crypto.subtle.digest('SHA-256',blocks));
+ return 'sha256-blocks-v1:'+Array.from(digest,b=>b.toString(16).padStart(2,'0')).join('');
+}
 function validateProject(p){
  if(!p||p.schema!==1||p.app!=='DroneSoccerLab'||!Array.isArray(p.tracks)||p.tracks.length>10||!Array.isArray(p.events)||p.events.length>10000)throw Error('지원하지 않는 프로젝트 형식입니다.');
  const finite=n=>typeof n==='number'&&Number.isFinite(n);
  if(!p.video||typeof p.video.name!=='string'||!finite(p.video.duration)||p.video.duration<=0||!finite(p.video.width)||!finite(p.video.height)||p.video.width<=0||p.video.height<=0)throw Error('영상 메타데이터가 올바르지 않습니다.');
+ if('fingerprint' in p.video&&(typeof p.video.fingerprint!=='string'||!/^sha256-blocks-v1:[0-9a-f]{64}$/.test(p.video.fingerprint)))throw Error('영상 식별 정보가 올바르지 않습니다.');
  const ids=new Set();let total=0;
  for(const tr of p.tracks){
   if(typeof tr.id!=='string'||ids.has(tr.id)||typeof tr.name!=='string'||tr.name.length>80||!['A','B','U'].includes(tr.team)||!['striker','defender','guide','unknown'].includes(tr.role)||!Array.isArray(tr.points))throw Error('기체 정보가 올바르지 않습니다.');ids.add(tr.id);
@@ -55,5 +67,5 @@ function validateProject(p){
  for(const e of p.events)if(!finite(e.t)||e.t<0||e.t>p.video.duration+.1||typeof e.type!=='string'||e.type.length>80||typeof e.note!=='string'||e.note.length>2000||!['A','B','U'].includes(e.team))throw Error('이벤트 데이터가 올바르지 않습니다.');
  return p;
 }
-return {clamp,patch,similarity,match,metric,csv,csvCell,validateProject};
+return {clamp,patch,similarity,match,metric,csv,csvCell,videoFingerprint,validateProject};
 });

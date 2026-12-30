@@ -38,6 +38,8 @@ TARGET_LOOKAHEAD_S = 1.25
 SOCCER_PARAMS = {"k_att": 1.0, "k_rep_drone": 3.0, "d0_drone": 1.5, "max_force": 6.0}
 PROTOCOL_VERSION = 2
 MAX_CORRELATION_ID = 2**53-1
+MIN_CONTROL_DT, MAX_CONTROL_DT = 0.001, 0.5
+LINK_TIMEOUT_S = 2.0
 
 
 class StaleCommandError(ValueError):
@@ -53,6 +55,7 @@ class PlannerSession:
         self.return_stages = {}
         self.return_anchors = {}
         self.soccer = None
+        self.recovery_positions = None
         self.mode = None
         self.generation = 0
         self.last_request = 0
@@ -84,6 +87,19 @@ def _git(repo: pathlib.Path, *arguments: str) -> str:
         ["git", "-C", str(repo), *arguments], text=True, stderr=subprocess.STDOUT,
         encoding="utf-8", timeout=10,
     ).strip()
+
+
+def _sample_timing(payload: dict) -> tuple[float, float]:
+    """Unreal sends wall time between requests and bounds only the controller step."""
+    dt = payload.get("dt")
+    if type(dt) not in (int, float) or not MIN_CONTROL_DT <= dt <= MAX_CONTROL_DT:
+        raise ValueError("dt must be finite and between 0.001 and 0.5 seconds")
+    interval = payload.get("sample_interval_s", dt)
+    if type(interval) not in (int, float) or not 0 < interval <= LINK_TIMEOUT_S:
+        raise ValueError("sample_interval_s must be positive and within the two-second link timeout")
+    if not math.isclose(dt, min(MAX_CONTROL_DT, max(MIN_CONTROL_DT, interval))):
+        raise ValueError("dt must match the bounded sample_interval_s")
+    return float(dt), float(interval)
 
 
 def _vector(value: object, name: str) -> np.ndarray:
@@ -150,6 +166,7 @@ class GuidanceBridge:
         self.play = play
         self.rival = soccer.Rival(memory, len(LEVELS)-1)
         self.soccer = None
+        self.recovery_positions = None
         self.lock = threading.Lock()
         self.waypoints: dict[int, int] = {}
         self.hold_positions: dict[int, np.ndarray] = {}
@@ -186,6 +203,7 @@ class GuidanceBridge:
             self.return_stages.clear()
             self.return_anchors.clear()
             self.soccer = None
+            self.recovery_positions = None
             self.mode = None
             self.requests = 0
             self.sessions.clear()
@@ -224,9 +242,7 @@ class GuidanceBridge:
         mode = payload.get("mode")
         if mode not in ("mission", "hold", "return"):
             raise ValueError("mode must be mission, hold or return")
-        dt = payload.get("dt")
-        if isinstance(dt, bool) or not isinstance(dt, (int, float)) or not math.isfinite(dt) or not 0.001 <= dt <= 0.5:
-            raise ValueError("dt must be finite and between 0.001 and 0.5 seconds")
+        dt, interval = _sample_timing(payload)
         items = payload.get("drones")
         if not isinstance(items, list) or not 1 <= len(items) <= 10:
             raise ValueError("drones must contain between one and ten entries")
@@ -267,7 +283,7 @@ class GuidanceBridge:
         drones.sort(key=lambda d: d[0])
         with self.lock:
             if correlation is None:
-                return self._compute(mode, float(dt), drones, by_hand, score)
+                return self._compute(mode, dt, interval, drones, by_hand, score, first=self.mode is None)
             session_id = correlation["session_id"]
             state = self.sessions.get(session_id, PlannerSession())
             generation, sequence = correlation["command_id"], correlation["request_id"]
@@ -281,17 +297,20 @@ class GuidanceBridge:
                 state.mode = None
                 state.takeoff_origins.clear()
                 state.generation = generation
+            if state.soccer is not None and sequence > state.last_request+1:
+                state.soccer.break_motion()
+            first = state.last_request == 0
             state.last_request = sequence
             self.sessions[session_id] = state
             self.sessions.move_to_end(session_id)
             while len(self.sessions) > 16:
                 self.sessions.popitem(last=False)
-            result = self._compute(mode, float(dt), drones, by_hand, score, state)
+            result = self._compute(mode, dt, interval, drones, by_hand, score, state, first=first)
             result.update(correlation)
             result["mode"] = mode
             return result
 
-    def _soccer(self, plan, dt: float, drones: list, by_hand: list | None, score) -> list | None:
+    def _soccer(self, plan, dt: float, interval: float, drones: list, by_hand: list | None, score) -> list | None:
         """Ten targets for the running set, or None when it is over and everyone should go home."""
         p, v, homes = (np.array([d[k] for d in drones]) for k in (1, 2, 3))
         match, strongest = plan.soccer, len(LEVELS)-1
@@ -304,28 +323,52 @@ class GuidanceBridge:
         if match.over:
             return None
         waiting = match.play_from is None
-        if not match.advance(dt, p, v, homes, by_hand, tactics, pace, score):
+        if not match.advance(dt, p, v, homes, by_hand, tactics, pace, score, interval=interval):
             plan.notice = f"Set over, blue {match.score[0]} : {match.score[1]} red."
-            if self._remember(match):
-                plan.notice += f" Next opponent level {self.rival.level} of {strongest}."
+            message = self._remember(match)
+            if message:
+                plan.notice += " "+message
             return None
         if waiting and match.play_from is not None:
             plan.notice = (f"Kick-off. Opponent level {self.rival.level} of {strongest}." if match.hand_flown
                            else "Kick-off. SDACS flies both teams.")
         if match.play_from is None:  # neighbouring pads are closer than the field allows: straight up, no field
-            return list(match.goal)
+            return list(np.clip(match.goal, ARENA_MIN, ARENA_MAX))
         force = self.potential_field(p, v, match.goal, match.avoid, match.stage)
         targets = np.zeros((10, 3))
         soccer.steer(p, v, force, match.speed, tactics, targets)
         return list(targets)
 
-    def _remember(self, match) -> bool:
+    def _remember(self, match) -> str | None:
         """Adapt the opponents to a set against a person. One broken off after a minute counts as well."""
-        if not match.hand_flown or match.play_from is None or match.time-match.play_from < 60:
-            return False
+        if not match.hand_flown or match.play_from is None or match.time-match.play_from < 60-soccer.CLOCK_EPSILON_S:
+            return None
         person = match.hand_flown[0]//5
-        self.rival.record(match.score[person], match.score[1-person])
-        return True
+        try:
+            self.rival.record(match.score[person], match.score[1-person])
+        except OSError:
+            return "Opponent result not saved. Difficulty unchanged."
+        return f"Next opponent level {self.rival.level} of {self.rival.top}."
+
+    def _prepare_soccer(self, plan, mode, drones, by_hand, score):
+        """Recognise RESET while the fleet is still on its pads, even if someone takes off before AUTO."""
+        playing = mode == "mission" and self.play == "soccer" and len(drones) == 10
+        match = plan.soccer
+        if match is not None:
+            starting = playing and mode != plan.mode
+            manual = mode == "hold" and (by_hand is None or len(by_hand) == 10)
+            on_pads = (starting or manual) and len(drones) == 10 and all(
+                position[2] < 0.55 and np.linalg.norm(position[:2]-home[:2]) < 0.65
+                for _, position, _, home in drones)
+            score_reset = (score is not None and match.earlier is not None
+                           and np.any(score < match.earlier+match.score))
+            if on_pads or score_reset or (starting and match.over):
+                if not match.over:
+                    plan.notice = self._remember(match)
+                plan.soccer = None
+        if playing and plan.soccer is None:
+            plan.soccer = soccer.SoccerSet()
+        return playing
 
     def potential_field(self, p, v, goal, avoid, stage) -> np.ndarray:
         """Upstream advice for ten soccer aircraft: towards the goal point, away from team mates."""
@@ -352,30 +395,44 @@ class GuidanceBridge:
                         p[i], p[j], v[i], v[j], params["k_rep_drone"]*avoid[i], params["d0_drone"])
         return force
 
-    def _compute(self, mode: str, dt: float, drones: list, by_hand=None, score=None, state=None) -> dict:
+    def _recover_flight(self, plan, first, mode, drones, score):
+        """A new bridge cannot tell a continuing mission from an explicit AUTO until the command changes."""
+        if first and self.play == "soccer" and len(drones) == 10 and any(p[2] >= .55 for _, p, _, _ in drones):
+            plan.recovery_positions = {i: p.copy() for i, p, _, _ in drones}
+            if mode == "mission":
+                plan.mode = mode
+                plan.notice = "SDACS restarted. Holding position. Press AUTO for a new set or RETURN to land."
+        if plan.recovery_positions is None or mode != "mission":
+            return None
+        if mode != plan.mode:
+            plan.recovery_positions = None
+            if len(drones) == 10 and any(p[2] >= .55 for _, p, _, _ in drones):
+                plan.soccer = soccer.SoccerSet()
+                plan.soccer.start_airborne(score)
+                plan.notice = "New set started in flight."
+            return None
+        return [self._constrain(plan.recovery_positions[i], p) for i, p, _, _ in drones]
+
+    def _compute(self, mode: str, dt: float, interval: float, drones: list, by_hand=None, score=None,
+                 state=None, *, first=False) -> dict:
         plan = self if state is None else state
         started = time.perf_counter()
-        playing = mode == "mission" and self.play == "soccer" and len(drones) == 10
-        if playing and mode != plan.mode and (plan.soccer is None or plan.soccer.over or all(
-                position[2] < 0.55 and np.linalg.norm(position[:2]-home[:2]) < 0.65
-                for _, position, _, home in drones)):
-            if plan.soccer is not None and not plan.soccer.over:
-                self._remember(plan.soccer)
-            plan.soccer = soccer.SoccerSet()
+        plan.notice = None
+        held = self._recover_flight(plan, first, mode, drones, score)
+        if held is not None:
+            return self._answer(plan, drones, held, {i: "hold" for i, *_ in drones}, 0, started)
+        playing = self._prepare_soccer(plan, mode, drones, by_hand, score)
+        if plan.soccer is not None and (not playing or mode != plan.mode or interval > MAX_CONTROL_DT):
+            plan.soccer.break_motion()
         if mode != plan.mode:
             if mode == "hold":
                 plan.hold_positions = {drone_id: position.copy() for drone_id, position, _, _ in drones}
             plan.return_stages.clear()
             plan.return_anchors.clear()
-            if plan.soccer is not None:
-                plan.soccer.before = None  # whatever moved in the meantime was not play
             plan.mode = mode
         extra = {}
         if playing:
-            plan.notice = None
-            targets = self._soccer(plan, dt, drones, by_hand, score)
-            if plan.notice:  # shown once by game builds after 0.7.15
-                extra["notice"] = plan.notice
+            targets = self._soccer(plan, dt, interval, drones, by_hand, score)
             match = plan.soccer
             extra["soccer"] = {"time_s": round(match.time, 3), "score": match.score.tolist(),
                                "penalties": match.penalties.tolist(), "offside": match.offside.astype(bool).tolist(),
@@ -529,7 +586,9 @@ class GuidanceBridge:
                 break
         if playing:  # the set is over, but the motors keep idling: neighbours must not push landed aircraft away
             for index, (drone_id, position, _, home) in enumerate(drones):
-                if position[2] < 0.35 and float(np.linalg.norm(position[:2]-home[:2])) < 0.3:
+                if stages[drone_id] != "return-land":
+                    plan.soccer.parked.discard(drone_id)
+                elif position[2] < 0.35 and float(np.linalg.norm(position[:2]-home[:2])) < 0.3:
                     plan.soccer.parked.add(drone_id)
                 if drone_id in plan.soccer.parked:
                     targets[index] = np.array([home[0], home[1], ARENA_MIN[2]])
@@ -537,6 +596,8 @@ class GuidanceBridge:
 
     def _answer(self, plan, drones, targets, stages, conflicts, started, **extra) -> dict:
         self.requests += 1
+        if plan.notice:
+            extra["notice"] = plan.notice
         target_minimum = _minimum_distance(targets)
         return {
             "source": "swarm-drone-atc", "source_commit": self.commit,
@@ -563,8 +624,12 @@ def make_handler(bridge: GuidanceBridge):
             self.send_header("Content-Type", "application/json; charset=utf-8")
             self.send_header("Content-Length", str(len(data)))
             self.send_header("Cache-Control", "no-store")
-            self.end_headers()
-            self.wfile.write(data)
+            try:
+                self.end_headers()
+                self.wfile.write(data)
+            except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError) as error:
+                self.close_connection = True
+                print(f"SDACS client disconnected during HTTP {status}: {type(error).__name__}", file=sys.stderr)
 
         def do_GET(self) -> None:
             if self.path == "/health":

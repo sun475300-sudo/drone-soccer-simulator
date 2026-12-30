@@ -7,6 +7,7 @@ compiles the same code and plays thousands of sets with it.
 """
 import json
 import math
+import tempfile
 from collections import namedtuple
 from pathlib import Path
 
@@ -16,6 +17,7 @@ import numpy as np
 GOAL_X, GOAL_Z, OPENING, BALL = 6.5, 3.0, 0.30, 0.20
 PASSAGE = 0.16/2+BALL  # half the ring thickness plus the ball
 READY_S, SET_S = 10.0, 180.0
+CLOCK_EPSILON_S = 1e-9
 READY, LAUNCH, GUARD, LINE_UP, SHOOT, RETREAT = range(6)
 STAGES = ("ready", "launch", "guard", "line-up", "shoot", "retreat")
 
@@ -32,22 +34,56 @@ def referee(before, after, transit, offside, score, penalties, slack=0.0, releas
 
     released judges like v0.7.15-dev-safety3, which missed goals that touched the rim first.
     """
+    def clear_retreat(returning):
+        for team in range(2):
+            if not offside[team]:
+                continue
+            home = 2*team-1
+            heading_home = home*(after[5*team, 0]-before[5*team, 0]) > 0
+            if returning != (released or heading_home):
+                continue
+            # Intersect the intervals when each ball is completely in its own half.
+            entered, left = 0.0, 1.0
+            for j in range(team*5, team*5+5):
+                b = home*after[j, 0]-(BALL+1e-9)
+                a = b if released else home*before[j, 0]-(BALL+1e-9)
+                if a <= 0 and b <= 0:
+                    left = 0.0
+                    break
+                if a <= 0:
+                    entered = max(entered, a/(a-b))
+                elif b <= 0:
+                    left = min(left, a/(a-b))
+            if entered < left:
+                offside[team] = 0
+
+    # A retreat on an outbound flight precedes the shot. On a return it follows the reverse passage.
+    clear_retreat(False)
     for i in range(10):
         for attacking in range(2):
             sign = 1.0-2.0*attacking
             a, b = sign*before[i, 0]-GOAL_X, sign*after[i, 0]-GOAL_X
             own_ring = i//5 != attacking
-            if transit[i, attacking, 0] == 0:
+            entering = transit[i, attacking, 0] == 0
+            if entering:
                 if a <= -PASSAGE < b:
                     transit[i, attacking, 0], transit[i, attacking, 1] = 1, 1
                 elif a >= PASSAGE > b:
                     transit[i, attacking, 0], transit[i, attacking, 1] = -1, 1
-                    if own_ring and _fits(before[i], after[i], (PASSAGE-a)/(b-a), slack):
-                        penalties[i//5] += 1
             direction = transit[i, attacking, 0]
             if direction == 0:
                 continue
-            if not _clear(before[i], after[i], a, b, slack, released):
+            if own_ring and direction == -1:
+                # For own-goal entry the second slot means the penalty is still pending.
+                if transit[i, attacking, 1] and a-b > 1e-9:
+                    if released:
+                        inside = entering and _fits(before[i], after[i], (PASSAGE-a)/(b-a), slack)
+                    else:
+                        inside = _enters_opening(before[i], after[i], a, b, slack)
+                    if inside:
+                        penalties[i//5] += 1
+                        transit[i, attacking, 1] = 0
+            elif not _clear(before[i], after[i], a, b, slack, released):
                 transit[i, attacking, 1] = 0
             if direction*b >= PASSAGE:
                 if transit[i, attacking, 1] and not own_ring and i % 5 == 0 and abs(b-a) > 1e-9:
@@ -61,14 +97,19 @@ def referee(before, after, transit, offside, score, penalties, slack=0.0, releas
                 transit[i, attacking, 0] = 0
             elif direction*b <= -PASSAGE:
                 transit[i, attacking, 0] = 0
-    for team in range(2):
-        if offside[team]:
-            home = True
-            for i in range(team*5, team*5+5):
-                if (1-2*team)*after[i, 0]+BALL >= -1e-9:  # touching the line is not home yet
-                    home = False
-            if home:
-                offside[team] = 0
+    clear_retreat(True)
+
+
+def _enters_opening(before, after, a, b, slack):
+    """Closest point to the goal axis while the approaching ball overlaps the ring."""
+    start, end = max(0.0, (a-PASSAGE)/(a-b)), min(1.0, (a+PASSAGE)/(a-b))
+    if start > end:
+        return False
+    dy, dz = after[1]-before[1], after[2]-before[2]
+    length2 = dy*dy+dz*dz
+    projection = before[1]*dy+(before[2]-GOAL_Z)*dz
+    t = min(end, max(start, -projection/length2)) if length2 > 0 else start
+    return _fits(before, after, t, slack)
 
 
 def _clear(before, after, a, b, slack, released):
@@ -226,30 +267,68 @@ class SoccerSet:
         self.goal, self.speed, self.avoid = np.zeros((10, 3)), np.zeros(10), np.zeros(10)
         self.before, self.hand_flown, self.parked, self.earlier = None, [], set(), None
 
-    def advance(self, dt, p, v, homes, by_hand, tactics, pace, scoreboard=None):
+    def start_airborne(self, scoreboard):
+        """A fresh AUTO after a bridge restart starts play without descending to the pads."""
+        self.time = self.play_from = 0.0
+        self.earlier = scoreboard
+        self.stage[:] = LAUNCH
+
+    def break_motion(self):
+        """Discard only the incomplete crossings when a continuous path cannot be observed."""
+        self.before = None
+        self.transit.fill(0)
+
+    def advance(self, dt, p, v, homes, by_hand, tactics, pace, scoreboard=None, *, interval=None):
         """Judge the last movement and choose ten destinations. Returns False once the set is over."""
-        self.time += dt
+        elapsed = dt if interval is None else interval
+        self.time += elapsed
+        if abs(self.time) < CLOCK_EPSILON_S:
+            self.time = 0.0
         if by_hand is not None:
             self.hand_flown = by_hand
         if self.play_from is None:
-            self.earlier = scoreboard
+            if scoreboard is not None:
+                self.earlier = scoreboard
             self._kick_off(p, v, homes, by_hand is None)
-        elif self.time-self.play_from >= SET_S:
-            self.over = True
         else:
+            end = self.play_from+SET_S
+            self.over = self.time >= end-CLOCK_EPSILON_S
+            last = p
+            confirmed = None if self.earlier is None or scoreboard is None else scoreboard-self.earlier
             if self.before is not None:
+                # A sample can straddle the whistle. Judge only the part still in play.
+                last = p if self.time <= end else p+(self.before-p)*((self.time-end)/elapsed)
                 # Ten samples a second blur the edge of the opening. Counting a near miss as a passage only
                 # sends the team home once too often, while the opposite could earn it a penalty.
                 # Only builds that say who flies by hand also have the newer goal judgement.
-                referee(self.before, p, self.transit, self.offside, self.score, self.penalties, 0.03, by_hand is None)
-            decide(p, v, self.offside, self.stage, self.clock, self.side, tactics, dt,
-                   self.goal, self.speed, self.avoid)
-            self.speed *= np.repeat(pace, 5)
-        if self.earlier is not None and scoreboard is not None:
-            # The set ends the way the game shows it. The count above is generous on purpose.
-            self.score[:] = scoreboard-self.earlier
+                # Once the game provides the score, keep its last count through missing samples.
+                count = self.score if self.earlier is None else self.score.copy()
+                if confirmed is not None:
+                    # A conservative retreat after a near miss cannot invalidate an accepted goal.
+                    self.offside[confirmed > self.score] = 0
+                referee(self.before, last, self.transit, self.offside, count, self.penalties, 0.03, by_hand is None)
+            if confirmed is not None:
+                self._sync_score(confirmed, last)
+            if self.over:
+                self.time = end
+            else:
+                decide(p, v, self.offside, self.stage, self.clock, self.side, tactics, dt,
+                       self.goal, self.speed, self.avoid)
+                self.speed *= np.repeat(pace, 5)
         self.before = p.copy()
         return not self.over
+
+    def _sync_score(self, score, p):
+        # The game sees moving goals and frames the bridge can miss. Retreat on a confirmed goal.
+        for team in range(2):
+            if score[team] > self.score[team]:
+                striker = team*5
+                x = (1-2*team)*p[striker:striker+5, 0]
+                self.offside[team] = np.any(x+BALL >= -1e-9)
+                if self.transit[striker, team, 0] == 1:
+                    # Clearing the fixed plane later is still the same shot.
+                    self.transit[striker, team] = 0
+        self.score[:] = score
 
     def _kick_off(self, p, v, homes, guess):
         """Wait on the pads, hover above them, and start when everyone SDACS can reach is up."""
@@ -273,18 +352,26 @@ class Rival:
         self.path, self.top, self.level, self.sets = path and Path(path), top, top//3, []
         try:
             saved = json.loads(self.path.read_text(encoding="utf-8"))
-            self.level, self.sets = min(top, max(0, int(saved["level"]))), list(saved["sets"])
+            level, sets = saved["level"], saved["sets"]
+            if type(level) is not int or not isinstance(sets, list):
+                return
+            if not all(isinstance(row, list) and len(row) == 3 and all(type(n) is int and n >= 0 for n in row)
+                       for row in sets):
+                return
+            self.level, self.sets = min(top, max(0, level)), sets[-200:]
         except (AttributeError, OSError, ValueError, KeyError, TypeError):
             pass  # nothing remembered yet, or the file is damaged: start from the beginning
 
     def record(self, person, opponents):
         """A lost set makes the opponents one level stronger, a won set one weaker; clear results count double."""
         person, opponents = int(person), int(opponents)
-        self.sets = (self.sets+[[self.level, person, opponents]])[-200:]
+        sets = (self.sets+[[self.level, person, opponents]])[-200:]
         margin = person-opponents
-        self.level = min(self.top, max(0, self.level+(margin > 0)-(margin < 0)+(margin > 3)-(margin < -3)))
+        level = min(self.top, max(0, self.level+(margin > 0)-(margin < 0)+(margin > 3)-(margin < -3)))
         if self.path:
             self.path.parent.mkdir(parents=True, exist_ok=True)
-            partial = self.path.with_suffix(".tmp")
-            partial.write_text(json.dumps({"level": self.level, "sets": self.sets}), encoding="utf-8")
-            partial.replace(self.path)
+            with tempfile.TemporaryDirectory(dir=self.path.parent) as folder:
+                partial = Path(folder)/self.path.name
+                partial.write_text(json.dumps({"level": level, "sets": sets}), encoding="utf-8")
+                partial.replace(self.path)
+        self.level, self.sets = level, sets

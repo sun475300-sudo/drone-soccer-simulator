@@ -1,6 +1,7 @@
 #include "ImperialHUD.h"
 #include "ImperialMatchManager.h"
 #include "ImperialPlayerController.h"
+#include "SoccerDronePawn.h"
 #include "ImperialRadioSubsystem.h"
 #include "ImperialLocalization.h"
 #include "Engine/Canvas.h"
@@ -8,13 +9,20 @@
 
 void AImperialHUD::ToggleAIPracticePanel()
 {
+    auto* M=FindMatch();
+    // An AI_Open click can still be queued when the pilot arms. Keep the flight input context intact.
+    if(!bAIPracticePanel&&M&&M->IsAIPracticeActive())
+    {
+        const auto* Selected=M->GetSelectedDrone();
+        if(Selected&&Selected->IsArmed()&&!Selected->IsAutonomousEnabled())return;
+    }
     if(bRadioPanelOpen)ToggleRadioPanel();
     bAIPracticePanel=!bAIPracticePanel;
     bAIResultPage=false;
-    if(auto* M=FindMatch())M->CloseAIComparison();
-    if(auto* M=FindMatch();M&&bAIPracticePanel)
+    if(M)M->CloseAIComparison();
+    if(M&&bAIPracticePanel)
     {
-        M->ManualSelected();
+        if(!IsReadOnlyView())M->ManualSelected();
         const auto S=M->GetAISettings();AIDraftCount=S.Count;AIDraftDifficulty=S.Difficulty;AIDraftSeed=S.Seed;bAIDraftDuel=S.Duel;
     }
     if(auto* PC=Cast<AImperialPlayerController>(PlayerOwner))PC->FlushPilotContextKeys();

@@ -24,7 +24,7 @@ const FLinearColor Navy(.018f,.032f,.052f,.94f), Edge(.13f,.27f,.34f,.8f);
 const FLinearColor White(.89f,.96f,1.f,1.f), Muted(.43f,.59f,.68f,1.f);
 const FLinearColor Cyan(.10f,.75f,.96f,1.f), Orange(1.f,.16f,.11f,1.f);
 const FLinearColor Green(.25f,.92f,.64f,1.f), Amber(1.f,.71f,.24f,1.f);
-FString UnitName(int32 Id) { return FString::Printf(TEXT("%s-%02d"), Id < 5 ? TEXT("IW") : TEXT("WG"), Id % 5 + 1); }
+using ImperialSoccerLayout::UnitName;
 FString TimeLabel(double Seconds) { int32 T=FMath::Max(0,FMath::FloorToInt(Seconds));return FString::Printf(TEXT("%02d:%02d"),T/60,T%60); }
 }
 
@@ -153,16 +153,29 @@ void AImperialHUD::StatusText(const FString& Value,float X,float Y,float Width,F
     // Hover is presentation only: it never changes focus, input, ARM or settings.
     if(Lines.Num()>2)TextDetails.Add({FBox2D(Screen(X,Y),Screen(X+Width,Y+40)),Display});
 }
+bool AImperialHUD::IsReadOnlyView() const
+{
+    const auto* Pilot=Cast<AImperialPlayerController>(PlayerOwner);
+    return Pilot&&Pilot->IsReadOnlyView();
+}
+bool AImperialHUD::IsBlockedInReadOnlyView(FName Name) const
+{
+    if(!IsReadOnlyView())return false;
+    // A view change can leave a modal or a pending click from the previous frame.
+    if(bRadioPanelOpen)return Name!=TEXT("Radio_Close")&&Name!=TEXT("Radio_Language")&&Name!=TEXT("Radio_GuidedCancel")&&
+        Name!=TEXT("Response_Cancel")&&Name!=TEXT("Exit");
+    return Name==TEXT("Auto")||Name==TEXT("Hold")||Name==TEXT("Return")||Name==TEXT("Manual")||
+        Name==TEXT("Reset")||Name==TEXT("StartMatch")||Name==TEXT("Arm")||Name==TEXT("ArmSelected")||
+        Name==TEXT("RadioOpen")||Name==TEXT("Equipment")||Name==TEXT("AI_Start")||Name==TEXT("FirstFlight_Reset");
+}
 void AImperialHUD::Button(FName Name,const FString& Label,float X,float Y,float W,float H,bool Active,bool Warning)
 {
-    const auto* RoleController=Cast<AImperialPlayerController>(PlayerOwner);
-    const bool ReadOnly=RoleController&&RoleController->IsReadOnlyView();
     const bool AutonomousAction=Name==TEXT("Auto")||Name==TEXT("Hold")||Name==TEXT("Return");
     const bool AIDraftAction=Name==TEXT("AI_Defence")||Name==TEXT("AI_Duel")||Name==TEXT("AI_Count3")||Name==TEXT("AI_Count4")||
         Name==TEXT("AI_Easy")||Name==TEXT("AI_Medium")||Name==TEXT("AI_Hard")||Name==TEXT("AI_Seed")||Name==TEXT("AI_Start");
     const auto* GuideNext=Name==TEXT("FirstFlight_Next")?
         Cast<AImperialFirstFlightGuide>(UGameplayStatics::GetActorOfClass(GetWorld(),AImperialFirstFlightGuide::StaticClass())):nullptr;
-    const bool Disabled=(ReadOnly&&(AutonomousAction||Name==TEXT("Manual")||Name==TEXT("Reset")||Name==TEXT("StartMatch")||Name==TEXT("Arm")||Name==TEXT("ArmSelected")))||
+    const bool Disabled=IsBlockedInReadOnlyView(Name)||
         (Match.IsValid()&&((!Match->IsAutonomyAllowed()&&AutonomousAction)||(Match->IsAIPracticeActive()&&AIDraftAction)))||
         (Name==TEXT("FirstFlight_Next")&&(!GuideNext||!GuideNext->IsActive()||!GuideNext->IsStepComplete()))||
         (Name==TEXT("AI_CompareOpen")&&Match.IsValid()&&Match->IsAIPracticeActive());
@@ -198,6 +211,7 @@ UImperialRadioSubsystem* AImperialHUD::GetRadio() const
 
 void AImperialHUD::ToggleRadioPanel()
 {
+    if(!bRadioPanelOpen&&IsReadOnlyView())return;
     bAIPracticePanel=false;bRadioPanelOpen=!bRadioPanelOpen;
     bResponsePanel=false;bLearnArm=false;
     if(bRadioPanelOpen){bRadioAdvanced=false;if(auto* Manager=FindMatch())Manager->ManualSelected();}
@@ -213,7 +227,7 @@ AImperialPresentationEffects* AImperialHUD::GetPresentation()
 
 void AImperialHUD::AdvanceRadioSetup()
 {
-    auto* Radio=GetRadio();if(!bRadioPanelOpen||!Radio)return;
+    auto* Radio=GetRadio();if(!bRadioPanelOpen||!Radio||IsReadOnlyView())return;
     switch(Radio->GetGuidedPhase())
     {
     case ImperialRadio::GuidedPhase::Ready:Radio->StartGuidedStep();break;
@@ -248,9 +262,25 @@ void AImperialHUD::DrawHUD()
         const auto* CameraController=Cast<AImperialPlayerController>(PlayerOwner);
         Text(CameraController?CameraController->GetCameraRoleName():TEXT("CAMERA"),990,43,13,Muted);
         Text(ImperialBuildInfo::Label(),488,81,9,Muted);
+        const bool BlueOffside=M->IsOffside(0),RedOffside=M->IsOffside(1);
+        if(BlueOffside||RedOffside)
+        {
+            const TCHAR* Cue=BlueOffside&&RedOffside?TEXT("OFFSIDE / BOTH TEAMS RETREAT"):
+                BlueOffside?TEXT("OFFSIDE / BLUE TEAM RETREAT"):TEXT("OFFSIDE / RED TEAM RETREAT");
+            Panel(470,110,660,42);
+            TextRaw(Fit(Cue,19,614),493,118,19,Amber);
+        }
+        const int32 BluePenalties=M->GetPenalties(0),RedPenalties=M->GetPenalties(1);
+        if(BluePenalties||RedPenalties)
+        {
+            const float RowY=BlueOffside||RedOffside?154.f:110.f;
+            Panel(470,RowY,660,42);
+            const FString Counts=FString::Printf(TEXT("PENALTIES / BLUE %d / RED %d"),BluePenalties,RedPenalties);
+            TextRaw(Fit(Counts,17,614),493,RowY+8,17,White);
+        }
         Panel(24,934,1552,42);
         if(Selected)Text(FString::Printf(TEXT("%s   %s   ALT %.2f m   THR %.0f%%   BAT %.0f%% / %.1f V"),*UnitName(M->GetSelected()),*Selected->GetPilotStatus(),Selected->GetAltitudeMeters(),Selected->GetThrottle()*100,Selected->GetBatteryPercent(),Selected->GetBatteryVoltage()),40,947,13,White);
-        Text(TEXT("F10 PANELS  |  C USB"),1548,950,11,Cyan,true);
+        Text(IsReadOnlyView()?TEXT("F10 PANELS  |  VIEW ONLY"):TEXT("F10 PANELS  |  C USB"),1548,950,11,Cyan,true);
         DrawFirstFlightGuide();
         DrawFlightRecordingWarning(*M);
         DrawTextDetail();
@@ -259,7 +289,12 @@ void AImperialHUD::DrawHUD()
     Panel(24,24,1552,102);Panel(24,142,1172,58);Panel(1220,142,356,452);
     Panel(1220,610,356,316);Panel(24,218,260,190);Panel(24,424,260,123);
     const bool UnsavedAI=M->GetAIResult().Exists()&&!M->GetAIResult().bSaved;
-    Button(TEXT("AI_Open"),M->IsAIPracticeActive()?TEXT("AI PRACTICE / SETTINGS & STOP"):(UnsavedAI?TEXT("AI PRACTICE / UNSAVED RESULT"):TEXT("AI PRACTICE / 3-4 DEFENDERS")),730,736,466,44,M->IsAIPracticeActive(),UnsavedAI);
+    if(M->IsAIPracticeActive()&&Selected&&Selected->IsArmed()&&!Selected->IsAutonomousEnabled())
+    {
+        if(M->IsAILanding()){Panel(730,736,466,44);Text(TEXT("LANDING IN PROGRESS"),741,750,14,Amber);}
+        else Button(TEXT("AI_StopFlight"),TEXT("STOP AI / LAND OPPONENTS"),730,736,466,44,false,true);
+    }
+    else Button(TEXT("AI_Open"),M->IsAIPracticeActive()?TEXT("AI PRACTICE / SETTINGS & STOP"):(UnsavedAI?TEXT("AI PRACTICE / UNSAVED RESULT"):TEXT("AI PRACTICE / 3-4 DEFENDERS")),730,736,466,44,M->IsAIPracticeActive(),UnsavedAI);
     if(!FirstFlightVisible)
     {
         const TGuardValue<float> GuideEntrySize(ButtonTextSize,FMath::Clamp(16.f/FMath::Max(Scale,.1f),16.f,24.f));
@@ -318,7 +353,7 @@ void AImperialHUD::DrawHUD()
         Button(TEXT("VisualBalanced"),TEXT("BALANCED"),37,610,84,32,Quality==TEXT("Balanced"));
         Button(TEXT("VisualHigh"),TEXT("HIGH"),129,610,62,32,Quality==TEXT("High"));
         Button(TEXT("VisualCinematic"),TEXT("CINEMA"),199,610,73,32,Quality==TEXT("Cinematic"));
-        Text(TEXT("F8 CONNECT SAVED RADIO"),42,657,9,Muted);
+        if(!IsReadOnlyView())Text(TEXT("F8 CONNECT SAVED RADIO"),42,657,9,Muted);
         Button(TEXT("FlightRecord"),M->IsRecordingFlight()?TEXT("F6 STOP RECORDING"):TEXT("F6 RECORD FLIGHT"),37,680,235,25,M->IsRecordingFlight(),M->HasFlightRecordingFailure());
     }
 
@@ -370,11 +405,11 @@ void AImperialHUD::DrawHUD()
             TextDetails.Add({FBox2D(Screen(43,846),Screen(683,870)),ImperialLocalization::Translate(Warning)});
     }
     for(int32 I=Events.Num()-1;!FirstFlightVisible&&I>=0&&Row<3;--I,++Row)Text(Fit(Events[I],12,640),43,851+Row*23,12,Row==0?White:Muted);
-    Text(Fit(TEXT("SPACE ARM   ARROWS THROTTLE   WASD PITCH / ROLL   QE YAW"),10,520),42,956,10,Cyan);
+    Text(Fit(IsReadOnlyView()?TEXT("VIEW ONLY  |  PRESS 1 FOR PILOT CONTROLS"):TEXT("SPACE ARM   ARROWS THROTTLE   WASD PITCH / ROLL   QE YAW"),10,520),42,956,10,Cyan);
     const auto& Timing=M->GetSimulationTime();
     if(Timing.LimitedFrames>0)Text(FString::Printf(TEXT("PHYSICS LIMITED: %llu frames | %.3f s omitted | match clock continues"),Timing.LimitedFrames,Timing.DroppedSeconds),42,928,11,Cyan);
     Text(Fit(TEXT("TAB SELECT   1 LOS / 2 OBSERVER / 3 ARENA"),10,505),583,956,10,Muted);
-    Text(Fit(TEXT("ENTER AUTO   H HOLD   R RETURN   C RADIO"),10,365),1109,956,10,Muted);
+    if(!IsReadOnlyView())Text(Fit(TEXT("ENTER AUTO   H HOLD   R RETURN   C RADIO"),10,365),1109,956,10,Muted);
     Text(FString::Printf(TEXT("%.0f FPS"),M->GetFPS()),1557,956,10,Muted,true);
 
     // A simple selected-aircraft reticle uses the actual Chaos body location.
@@ -797,6 +832,7 @@ void AImperialHUD::DrawResponsePanel(UImperialRadioSubsystem& R)
 
 void AImperialHUD::NotifyHitBoxClick(FName BoxName)
 {
+    if(IsBlockedInReadOnlyView(BoxName))return;
     Super::NotifyHitBoxClick(BoxName);auto* M=FindMatch();if(!M)return;const FString N=BoxName.ToString();
     if(N.StartsWith(TEXT("FirstFlight_")))
     {
@@ -811,8 +847,6 @@ void AImperialHUD::NotifyHitBoxClick(FName BoxName)
         else if(N==TEXT("FirstFlight_Reset"))Guide->ResetAircraftAndRestart();
         return;
     }
-    if(const auto* ReadOnlyController=Cast<AImperialPlayerController>(PlayerOwner);ReadOnlyController&&ReadOnlyController->IsReadOnlyView()&&
-       (N==TEXT("Auto")||N==TEXT("Hold")||N==TEXT("Return")||N==TEXT("Manual")||N==TEXT("Reset")||N==TEXT("StartMatch")||N==TEXT("Arm")||N==TEXT("ArmSelected")))return;
     UE_LOG(LogTemp,Display,TEXT("IMPERIAL_UI_CLICK %s"),*N);
     if(N==TEXT("Radio_Language"))
     {
@@ -864,6 +898,12 @@ void AImperialHUD::NotifyHitBoxClick(FName BoxName)
         return;
     }
     if(N==TEXT("AI_Open")&&!bRadioPanelOpen){ToggleAIPracticePanel();return;}
+    if(N==TEXT("AI_StopFlight")&&!bRadioPanelOpen)
+    {
+        const auto* Selected=M->GetSelectedDrone();
+        if(Selected&&Selected->IsArmed()&&!Selected->IsAutonomousEnabled())M->StopAIPractice();
+        return;
+    }
     if(N==TEXT("Equipment")){if(auto* PC=Cast<AImperialPlayerController>(PlayerOwner))PC->ToggleEquipmentInspection();return;}
     if(N==TEXT("RadioOpen")){ToggleRadioPanel();return;}
     if(bRadioPanelOpen)

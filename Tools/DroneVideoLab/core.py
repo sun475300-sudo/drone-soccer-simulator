@@ -1,17 +1,20 @@
 """Offline image-plane review tools. Tracking outputs are candidates, not ground truth."""
 from __future__ import annotations
+from contextlib import contextmanager
 import csv
 import hashlib
 import json
 import math
 import os
 from pathlib import Path
+import tempfile
 from typing import Any
 import cv2
 import numpy as np
 
 VERSION = "0.1.0-preview"
 SCHEMA = 1
+MAX_PROJECT_BYTES = 80_000_000
 TEAMS = ("Red", "Blue", "Unknown")
 COLORS = {"Red": (80, 90, 245), "Blue": (245, 195, 60), "Unknown": (70, 220, 210)}
 
@@ -64,13 +67,15 @@ def sample(frame, time_s, time_source, box, confidence, status, segment):
                 status=status, segment=int(segment))
 
 
-def upsert(track: dict, point: dict):
-    # One observation per track per frame; a manual correction replaces that frame only.
+def upsert(track: dict, point: dict) -> bool:
     for i, old in enumerate(track["samples"]):
         if old["frame"] == point["frame"]:
+            if old["status"] == "manual" and point["status"] == "candidate":
+                return False
             track["samples"][i] = point
-            return
+            return True
     track["samples"].append(point)
+    return True
 
 
 def validate_project(data: Any) -> dict:
@@ -121,19 +126,30 @@ def validate_project(data: Any) -> dict:
     return data
 
 
-def save_project(path: str | Path, data: dict):
-    validate_project(data)
-    path = Path(path)
-    temp = path.with_name(path.name + ".tmp")
+@contextmanager
+def _pending_output(path: Path, suffix: str):
+    with tempfile.NamedTemporaryFile(dir=path.parent, suffix=suffix, delete=False) as output:
+        temp = Path(output.name)
     try:
-        temp.write_text(json.dumps(data, ensure_ascii=False, indent=2, allow_nan=False), encoding="utf-8")
+        yield temp
         os.replace(temp, path)
     finally:
         temp.unlink(missing_ok=True)
 
 
+def save_project(path: str | Path, data: dict):
+    validate_project(data)
+    with _pending_output(Path(path), ".tmp") as temp:
+        for options in (dict(indent=2), dict(separators=(",", ":"))):
+            with temp.open("w", encoding="utf-8") as handle:
+                json.dump(data, handle, ensure_ascii=False, allow_nan=False, **options)
+            if temp.stat().st_size <= MAX_PROJECT_BYTES:
+                return
+        raise ValueError("프로젝트가 80MB를 넘어 저장할 수 없습니다. 기존 파일은 유지됩니다. 기록을 CSV로 내보내세요.")
+
+
 def load_project(path: str | Path) -> dict:
-    if Path(path).stat().st_size > 80_000_000:
+    if Path(path).stat().st_size > MAX_PROJECT_BYTES:
         raise ValueError("프로젝트 파일은 80MB 이하만 지원합니다.")
     return validate_project(json.loads(Path(path).read_text(encoding="utf-8")))
 
@@ -265,9 +281,13 @@ def export_video(source, destination, project, cancel=None, progress=None):
     source, destination = Path(source), Path(destination)
     if source.resolve() == destination.resolve():
         raise ValueError("원본 영상과 같은 경로로 내보낼 수 없습니다.")
+    with _pending_output(destination, ".mp4") as partial:
+        _write_video(source, partial, project, cancel, progress)
+
+
+def _write_video(source, partial, project, cancel, progress):
     cap = cv2.VideoCapture(str(source))
     writer = None
-    partial = destination.with_name(destination.stem+".partial.mp4")
     try:
         v = project["video"]
         writer = cv2.VideoWriter(str(partial), cv2.VideoWriter_fourcc(*"mp4v"), v["fps"], (v["width"],v["height"]))
@@ -295,8 +315,6 @@ def export_video(source, destination, project, cancel=None, progress=None):
             check.release()
         if decoded != v["frame_count"]:
             raise ValueError(f"출력 프레임 검증 실패: {decoded}/{v['frame_count']}")
-        os.replace(partial, destination)
     finally:
         cap.release()
         if writer is not None: writer.release()
-        partial.unlink(missing_ok=True)

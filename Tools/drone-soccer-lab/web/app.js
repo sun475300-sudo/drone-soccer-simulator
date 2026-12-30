@@ -2,9 +2,10 @@
 const $=id=>document.getElementById(id), C=ReviewCore;
 const video=$('video'), overlay=$('overlay'), ctx=overlay.getContext('2d');
 const frameCanvas=document.createElement('canvas'), frameCtx=frameCanvas.getContext('2d',{willReadFrequently:true});
-const state={clips:[],current:null,selected:null,mode:null,drag:null,running:false,token:0,inTime:0,outTime:null,loop:false,lastDraw:-1};
+const state={clips:[],current:null,selected:null,mode:null,drag:null,running:false,adding:false,token:0,loadToken:0,inTime:0,outTime:null,loop:false,lastDraw:-1};
 const colors={A:'#6aaaff',B:'#ff867a',U:'#f5d97a'};
 const roles={striker:'골잡이',defender:'수비',guide:'가이드',unknown:'미확인'};
+const maxProjectBytes=30*1024*1024;
 const uid=()=>crypto.randomUUID?crypto.randomUUID():Math.random().toString(36).slice(2)+Date.now();
 function time(t){t=Math.max(0,Number(t)||0);const m=Math.floor(t/60),s=Math.floor(t%60),ms=Math.floor(t%1*1000);return `${String(m).padStart(2,'0')}:${String(s).padStart(2,'0')}.${String(ms).padStart(3,'0')}`;}
 function status(msg){$('status').textContent=msg;}
@@ -14,7 +15,11 @@ function requireVideo(){if(!state.current||!Number.isFinite(video.duration)||vid
 function selected(){return project()?.tracks.find(t=>t.id===state.selected);}
 function saveBlob(name,blob){const url=URL.createObjectURL(blob),a=document.createElement('a');a.href=url;a.download=name;a.click();setTimeout(()=>URL.revokeObjectURL(url),2000);}
 function saveText(name,text,type='text/plain;charset=utf-8'){saveBlob(name,new Blob([text],{type}));}
-function stem(){return (state.current?.file.name||'review').replace(/\.[^.]+$/,'');}
+function clipName(clip){
+ const matches=state.clips.filter(c=>c.file.name===clip.file.name);
+ return matches.length>1?'['+(matches.indexOf(clip)+1)+'] '+clip.file.name:clip.file.name;
+}
+function stem(){return (state.current?clipName(state.current):'review').replace(/\.[^.]+$/,'');}
 function resize(){
  if(!video.videoWidth)return;
  overlay.width=video.videoWidth;overlay.height=video.videoHeight;
@@ -75,18 +80,75 @@ function renderEvents(){
   const del=document.createElement('button');del.textContent='삭제';del.className='subtle';del.onclick=()=>{es.splice(i,1);dirty();renderEvents();stats()};row.append(jump,desc,del);root.append(row);
  });stats();
 }
-function playlist(){const root=$('playlist');root.replaceChildren();state.clips.forEach(clip=>{const b=document.createElement('button');b.textContent=clip.file.name;b.className=state.current===clip?'selected':'';b.onclick=()=>activate(clip);root.append(b)});}
+function playlist(){
+ const root=$('playlist');root.replaceChildren();
+ if(state.current)$('currentFile').textContent=clipName(state.current);
+ for(const clip of state.clips){
+  const b=document.createElement('button');b.textContent=clipName(clip);
+  b.className=state.current===clip?'selected':'';b.onclick=()=>activate(clip);root.append(b);
+ }
+}
+const fingerprints=new WeakMap();
+function fingerprint(file){
+ if(!fingerprints.has(file))fingerprints.set(file,C.videoFingerprint(file).catch(()=>{
+  fingerprints.delete(file);throw Error('영상 내용을 확인할 수 없습니다. 원본 파일을 다시 열어 주세요.');
+ }));
+ return fingerprints.get(file);
+}
+async function existingClip(file){
+ const matches=state.clips.filter(c=>c.file.name===file.name&&c.file.size===file.size);
+ if(!matches.length)return null;
+ const id=await fingerprint(file);
+ for(const clip of matches){
+  // A file opened earlier may no longer be readable after replacement on disk.
+  if(await fingerprint(clip.file).catch(()=>null)===id)return clip;
+ }
+ return null;
+}
+const settingIds=['fps','sampleRate','threshold','radius','speed'];
+const defaultRules=$('rules').value;
+function readSettings(){return Object.fromEntries(settingIds.map(id=>[id,Number($(id).value)]));}
+const defaults=readSettings();
+function applySpeed(){video.defaultPlaybackRate=video.playbackRate=Number($('speed').value);}
+function applySettings(p){
+ const settings=p.settings||{};
+ for(const id of settingIds){
+  const input=$(id),value=Number(settings[id]);
+  if(input.options)input.value=[...input.options].some(o=>o.value===String(value))?value:defaults[id];
+  else input.value=C.clamp(value||defaults[id],Number(input.min),Number(input.max));
+ }
+ const rules=$('rules');
+ if(typeof p.rules!=='string'||!p.rules)p.rules=defaultRules;
+ if(![...rules.options].some(o=>o.value===p.rules))rules.add(new Option(p.rules,p.rules));
+ rules.value=p.rules;p.settings=readSettings();applySpeed();updateThreshold();
+}
+function newClip(file){
+ const video={name:file.name,size:file.size,lastModified:file.lastModified};
+ const settings=state.current?{...defaults}:readSettings(),rules=state.current?defaultRules:$('rules').value;
+ return{file,dirty:false,project:{app:'DroneSoccerLab',schema:1,video,rules,settings,tracks:[],events:[]}};
+}
 function activate(clip){
  if(state.running){status('추적을 중지한 뒤 영상을 바꾸세요.');return;}if(state.current===clip)return;
+ state.loadToken++;
  video.pause();if(state.current?.url)URL.revokeObjectURL(state.current.url);
  state.current=clip;state.selected=clip.project.tracks[0]?.id||null;state.inTime=0;state.outTime=null;state.loop=false;state.mode=null;state.drag=null;
- clip.url=URL.createObjectURL(clip.file);video.src=clip.url;video.muted=$('mute').checked;$('currentFile').textContent=clip.file.name;$('progress').value=0;$('loop').textContent='구간 반복 꺼짐';$('rangeText').textContent='전체 영상';
+ clip.url=URL.createObjectURL(clip.file);video.src=clip.url;video.muted=$('mute').checked;$('progress').value=0;$('loop').textContent='구간 반복 꺼짐';$('rangeText').textContent='전체 영상';
+ applySettings(clip.project);
+ showSaveState();
  $('empty').style.display='none';$('modeBadge').textContent='영상 여는 중';status('영상의 디코딩 가능 여부를 확인하고 있습니다.');playlist();renderTracks();renderEvents();
 }
-$('fileInput').onchange=e=>{
- if(state.running)return;let first=null;
- for(const file of e.target.files){if(!file.size)continue;let clip=state.clips.find(c=>c.file.name===file.name&&c.file.size===file.size&&c.file.lastModified===file.lastModified);if(!clip){clip={file,dirty:false,project:{app:'DroneSoccerLab',schema:1,video:{name:file.name,size:file.size,lastModified:file.lastModified},rules:$('rules').value,tracks:[],events:[]}};state.clips.push(clip)}first||=clip;}
- if(first)activate(first);e.target.value='';
+$('fileInput').onchange=async e=>{
+ if(state.running||state.adding)return;
+ const files=Array.from(e.target.files).filter(f=>f.size),initial=state.current;
+ e.target.value='';state.adding=true;e.target.disabled=true;
+ try{
+  for(const file of files){
+   let clip=await existingClip(file);
+   if(!clip){clip=newClip(file);state.clips.push(clip)}
+   if(file===files[0]&&state.current===initial&&!state.running)activate(clip);
+  }
+ }catch(err){status(err.message)}
+ finally{state.adding=false;e.target.disabled=state.running;playlist()}
 };
 video.onloadedmetadata=()=>{
  const p=project();if(!p)return;Object.assign(p.video,{duration:video.duration,width:video.videoWidth,height:video.videoHeight});$('seek').max=video.duration;
@@ -107,7 +169,7 @@ function seekTo(t){
 async function step(dir){if(!requireVideo()||state.running)return;video.pause();await seekTo(video.currentTime+dir/C.clamp(Number($('fps').value)||30,1,240));}
 $('backFrame').onclick=()=>step(-1).catch(e=>status(e.message));$('nextFrame').onclick=()=>step(1).catch(e=>status(e.message));
 $('play').onclick=()=>{if(!requireVideo()||state.running)return;if(video.paused)video.play().catch(e=>status('재생 오류: '+e.message));else video.pause()};
-$('speed').onchange=()=>{video.playbackRate=Number($('speed').value)};$('mute').onchange=()=>{video.muted=$('mute').checked};
+$('mute').onchange=()=>{video.muted=$('mute').checked};
 $('seek').oninput=()=>{if(state.running)return;video.pause();video.currentTime=Number($('seek').value);};
 function clockLoop(){
  if(video.readyState>=2){const t=video.currentTime;
@@ -144,8 +206,12 @@ $('analyze').onclick=async()=>{
  for(const tr of p.tracks){const pt=latest(tr.points,start);if(!pt||Math.abs(pt.t-start)>.10)continue;const b={x:(pt.x-pt.w/2)*f.width,y:(pt.y-pt.h/2)*f.height,w:pt.w*f.width,h:pt.h*f.height};active.push({tr,box:b,template:C.patch(f,b),segment:pt.segment})}
  if(!active.length){status('현재 장면에 기준점이 없습니다. 기체를 추가하거나 위치를 수정한 뒤 시작하세요.');return;}
  if(active.some(a=>a.tr.points.some(pt=>pt.t>start+.001))&&!confirm('현재 시점 이후 해당 기체의 기존 궤적을 지우고 다시 추적할까요?'))return;
- for(const a of active){a.tr.points=a.tr.points.filter(pt=>pt.t<=start+.001);a.tr._lost=false;}
- const token=++state.token;busy(true);dirty();let processed=0,lost=0;
+ for(const a of active){
+  const kept=a.tr.points.filter(pt=>pt.t<=start+.001);
+  if(kept.length!==a.tr.points.length){a.tr.points=kept;dirty()}
+  a.tr._lost=false;
+ }
+ const token=++state.token;state.loadToken++;busy(true);let processed=0,lost=0;
  try{
   for(let step=1;start+step/fps<=end+.00001;step++){
    if(token!==state.token)break;const t=Math.min(start+step/fps,video.duration-.001);await seekTo(t);if(token!==state.token)break;
@@ -153,7 +219,8 @@ $('analyze').onclick=async()=>{
    for(let i=0;i<candidates.length;i++)for(let j=i+1;j<candidates.length;j++){const a=candidates[i].found,b=candidates[j].found;if(Math.hypot(a.x+a.w/2-b.x-b.w/2,a.y+a.h/2-b.y-b.h/2)<Math.min(a.w,a.h,b.w,b.h)*.45){candidates[i].collision=candidates[j].collision=true}}
    active=[];
    for(const a of candidates){const b=a.found;if(b.score<threshold||a.collision){a.tr._lost=true;lost++;continue;}
-    a.tr.points.push({t:video.currentTime,x:(b.x+b.w/2)/im.width,y:(b.y+b.h/2)/im.height,w:b.w/im.width,h:b.h/im.height,confidence:b.score,source:'template',segment:a.segment});a.box=b;active.push(a);
+    a.tr.points.push({t:video.currentTime,x:(b.x+b.w/2)/im.width,y:(b.y+b.h/2)/im.height,w:b.w/im.width,h:b.h/im.height,confidence:b.score,source:'template',segment:a.segment});
+    dirty();a.box=b;active.push(a);
    }
    processed++;$('progress').value=(t-start)/(end-start);status(`${time(t)} / ${time(end)} · 추적 중 ${active.length}대 · 재지정 필요 ${lost}대`);
    if(processed%5===0)renderTracks();draw();
@@ -167,20 +234,68 @@ function range(){ $('rangeText').textContent=`${time(state.inTime)} → ${state.
 $('markIn').onclick=()=>{if(!requireVideo())return;state.inTime=video.currentTime;if(state.outTime!==null&&state.outTime<=state.inTime)state.outTime=null;range();status('시작점은 반복 재생의 기준입니다. 추적은 현재 재생 위치에서 시작합니다.')};
 $('markOut').onclick=()=>{if(!requireVideo())return;if(video.currentTime<=state.inTime){status('종료점은 시작점보다 뒤에 지정하세요.');return;}state.outTime=video.currentTime;range()};
 $('loop').onclick=()=>{if(!requireVideo())return;if(state.outTime===null){status('먼저 시작점과 종료점을 지정하세요.');return;}state.loop=!state.loop;$('loop').textContent='구간 반복 '+(state.loop?'켜짐':'꺼짐');if(state.loop)seekTo(state.inTime).catch(e=>status(e.message))};
-$('threshold').oninput=()=>{$('thresholdValue').textContent=Number($('threshold').value).toFixed(2)};
+function updateThreshold(){$('thresholdValue').textContent=Number($('threshold').value).toFixed(2)}
+for(const id of settingIds)$(id).oninput=()=>{
+ if(id==='speed')applySpeed();
+ if(id==='threshold')updateThreshold();
+ if(project()){project().settings=readSettings();dirty()}
+};
 $('trail').onchange=()=>draw();$('heatmap').onchange=()=>draw();$('rules').onchange=()=>{if(project()){project().rules=$('rules').value;dirty()}};
 $('addEvent').onclick=()=>{if(!requireVideo())return;project().events.push({id:uid(),t:video.currentTime,type:$('eventType').value,team:$('eventTeam').value,note:$('eventNote').value,source:'manual'});project().events.sort((a,b)=>a.t-b.t);$('eventNote').value='';dirty();renderEvents();status('사용자 확인 이벤트를 기록했습니다. 자동 판정 결과가 아닙니다.')};
-function serializable(){const p=project();if(!p)return null;return{app:p.app,schema:1,version:'0.1.0-preview',savedAt:new Date().toISOString(),video:p.video,rules:p.rules,coordinateSystem:'normalized-image-2D',cameraCompensated:false,tracks:p.tracks.map(({id,name,team,role,points})=>({id,name,team,role,points})),events:p.events,settings:{fps:Number($('fps').value),sampleRate:Number($('sampleRate').value),threshold:Number($('threshold').value)}};}
-$('saveProject').onclick=()=>{if(!requireVideo())return;saveText(stem()+'.review.json',JSON.stringify(serializable(),null,2),'application/json');state.current.dirty=false;status('JSON 다운로드를 요청했습니다. 브라우저 다운로드 완료를 확인하세요. 원본 영상은 포함되지 않습니다.')};
+function serializable(p){return{app:p.app,schema:1,version:'0.1.0-preview',savedAt:new Date().toISOString(),video:p.video,rules:p.rules,coordinateSystem:'normalized-image-2D',cameraCompensated:false,tracks:p.tracks.map(({id,name,team,role,points})=>({id,name,team,role,points})),events:p.events,settings:p.settings};}
+function projectText(source){
+ const p=C.validateProject(serializable(source));
+ let text=JSON.stringify(p,null,2);
+ if(new Blob([text]).size<=maxProjectBytes)return text;
+ text=JSON.stringify(p);
+ if(new Blob([text]).size>maxProjectBytes)throw Error('프로젝트가 30 MB를 넘습니다. 궤적과 이벤트를 CSV로 내보내세요.');
+ return text;
+}
+function showSaveState(){
+ const saving=Boolean(state.current.saving);
+ $('saveProject').disabled=saving;$('saveProject').textContent=saving?'영상 확인 중…':'프로젝트 JSON 저장';
+}
+$('saveProject').onclick=async()=>{
+ if(!state.running&&!requireVideo())return;
+ const clip=state.current,p=project(),filename=stem()+'.review.json';
+ if(clip.saving)return;
+ clip.saving=true;showSaveState();
+ try{
+  status('원본 영상을 확인하고 프로젝트를 저장하는 중입니다.');
+  const id=await fingerprint(clip.file);
+  if(p!==clip.project)return;
+  p.video.fingerprint=id;
+  saveText(filename,projectText(p),'application/json');
+  clip.dirty=false;status(filename+' 다운로드를 요청했습니다. 브라우저 다운로드 완료를 확인하세요. 원본 영상은 포함되지 않습니다.');
+ }catch(err){status('프로젝트 저장 실패: '+filename+' · '+err.message)}
+ finally{clip.saving=false;showSaveState()}
+};
+function confirmRestore(legacy){
+ const messages=[];
+ if(legacy)messages.push('이전 저장본에는 영상 식별 정보가 없어 파일 내용을 대조할 수 없습니다. 같은 원본 영상인지 확인해 주세요.');
+ if(state.current.dirty||project().tracks.length||project().events.length)messages.push('현재 복기 내용은 교체되며 저장하지 않은 내용은 사라집니다.');
+ return !messages.length||confirm(messages.join('\n')+'\n프로젝트를 불러올까요?');
+}
 $('loadProject').onchange=async e=>{
  const file=e.target.files[0];e.target.value='';if(!file||!requireVideo()||state.running)return;
- try{if(file.size>30*1024*1024)throw Error('프로젝트 파일은 30 MB 이하여야 합니다.');const p=C.validateProject(JSON.parse(await file.text()));
-  if(p.video.name!==state.current.file.name||p.video.size!==state.current.file.size||p.video.width!==video.videoWidth||p.video.height!==video.videoHeight||Math.abs(p.video.duration-video.duration)>.15)throw Error('프로젝트에 기록된 원본 영상과 현재 파일이 다릅니다. 같은 영상 파일을 여세요.');
-  if((project().tracks.length||project().events.length)&&!confirm('현재 메모리의 복기 내용을 불러온 프로젝트로 바꿀까요? 저장하지 않은 내용은 사라집니다.'))return;
+ const clip=state.current,request=++state.loadToken;
+ const current=()=>request===state.loadToken&&!state.running;
+ try{
+  if(file.size>maxProjectBytes)throw Error('프로젝트 파일은 30 MB 이하여야 합니다.');
+  const p=C.validateProject(JSON.parse(await file.text()));
+  if(!current())return;
+  if(p.video.name!==clip.file.name||p.video.size!==clip.file.size||p.video.width!==video.videoWidth||p.video.height!==video.videoHeight||Math.abs(p.video.duration-video.duration)>.15)throw Error('프로젝트에 기록된 원본 영상과 현재 파일이 다릅니다. 같은 영상 파일을 여세요.');
+  if(p.video.fingerprint){
+   status('프로젝트와 원본 영상의 내용을 대조하고 있습니다.');
+   if(await fingerprint(clip.file)!==p.video.fingerprint)throw Error('프로젝트와 영상 내용이 다릅니다. 원본 영상을 확인하세요.');
+  }
+  if(!current())return;
+  if(!confirmRestore(!p.video.fingerprint)){status('프로젝트 불러오기를 취소했습니다.');return}
+  p.video={...p.video,...clip.project.video};
   state.current.project=p;state.current.dirty=false;state.selected=p.tracks[0]?.id||null;
-  if(p.settings){$('fps').value=C.clamp(Number(p.settings.fps)||30,1,240);if(['10','15','30'].includes(String(p.settings.sampleRate)))$('sampleRate').value=p.settings.sampleRate;$('threshold').value=C.clamp(Number(p.settings.threshold)||.72,.4,.98);$('threshold').oninput();}
-  if([...$('rules').options].some(o=>o.value===p.rules))$('rules').value=p.rules;renderTracks();renderEvents();draw();status('프로젝트를 복원했습니다. 이어서 추적할 장면에서 기체 위치를 확인하세요.');
- }catch(err){status('프로젝트 불러오기 실패: '+err.message)}
+  video.pause();state.mode=null;state.drag=null;
+  applySettings(p);renderTracks();renderEvents();draw();status('프로젝트를 복원했습니다. 이어서 추적할 장면에서 기체 위치를 확인하세요.');
+ }catch(err){if(current())status('프로젝트 불러오기 실패: '+err.message)}
 };
 $('exportTracks').onclick=()=>{if(!requireVideo())return;const rows=[['video','track_id','name','team','role','time_seconds','x_normalized','y_normalized','x_pixels','y_pixels','width_normalized','height_normalized','similarity','source','segment','coordinates']];for(const tr of project().tracks)for(const p of tr.points)rows.push([project().video.name,tr.id,tr.name,tr.team,tr.role,p.t,p.x,p.y,p.x*video.videoWidth,p.y*video.videoHeight,p.w,p.h,p.confidence,p.source,p.segment,'image_2D_not_world']);saveText(stem()+'.tracks.csv',C.csv(rows),'text/csv;charset=utf-8')};
 $('exportEvents').onclick=()=>{if(!requireVideo())return;const rows=[['video','time_seconds','team','type','note','source']];for(const e of project().events)rows.push([project().video.name,e.t,e.team,e.type,e.note,'manual']);saveText(stem()+'.events.csv',C.csv(rows),'text/csv;charset=utf-8')};

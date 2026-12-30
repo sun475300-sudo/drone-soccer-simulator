@@ -29,7 +29,8 @@ if(-not $ExpectFailure){
  if($logs.Count -ne 1){throw 'Expected one real flight log'}
  $lines=@(Get-Content -LiteralPath $logs[0].FullName | ForEach-Object {$_ | ConvertFrom-Json})
  if($lines[0].event -ne 'start' -or $lines[-1].event -ne 'stop' -or @($lines | Where-Object {$_.aircraft.Count -ne 10 -or -not $_.timing -or $_.timing.deferred_physics_s -ne 0 -or $_.timing.policy -ne 'sync_chaos_budget_discard_excess_no_catchup'}).Count -ne 0){throw 'Flight log timing schema failed'}
- if($lines[-1].timing.physics_budget_s - $lines[0].timing.physics_budget_s -lt 59){throw 'Flight log time did not advance'}
+ $physicsSeconds=$lines[-1].timing.physics_budget_s - $lines[0].timing.physics_budget_s
+ if($physicsSeconds -lt 59){throw ("Physics budget below 59s. Measured {0:F3}s, dropped {1:F3}s" -f $physicsSeconds,$result.measured_dropped_s)}
  if($RenderCapture -and -not(Test-Path -LiteralPath (Join-Path $output 'time-warning.png'))){throw 'No rendered time warning image'}
 }
 if($ExpectFailure){if($result.ok -or $result.clocks_ok){throw 'Expected clock mismatch was not reproduced'};Write-Output 'Expected time mismatch reproduced'}
