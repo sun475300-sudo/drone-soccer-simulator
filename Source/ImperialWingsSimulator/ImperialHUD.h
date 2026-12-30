@@ -4,6 +4,7 @@
 #include "PilotResponse.h"
 #include "ImperialHUD.generated.h"
 class AImperialMatchManager;
+class AImperialPlayerController;
 class UImperialRadioSubsystem;
 class AImperialPresentationEffects;
 
@@ -68,6 +69,7 @@ private:
     UPROPERTY() TWeakObjectPtr<AImperialPresentationEffects> Presentation;
     void DrawRadioPanel(AImperialMatchManager& Manager);
     void DrawFirstFlightGuide();
+    void DrawCompactStatus(const AImperialMatchManager& Manager,const AImperialPlayerController* CameraController);
     void DrawFlightRecordingWarning(const AImperialMatchManager& Manager);
     void DrawResponsePanel(UImperialRadioSubsystem& Radio);
     void BeginResponsePanel();

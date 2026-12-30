@@ -42,6 +42,19 @@ int main()
         Check(!A.Reset({4,9,Seed}));A.Step(-1,{},{});A.Step(.5,{},{});A.Step(.05,{std::numeric_limits<double>::quiet_NaN(),0,0},{});
         for(int I=0;I<4;++I)Check(Distance(Old[I],A.GetTargets()[I])==0);
     }
+    // Use both the float frame times passed by TickAIPractice and native double steps.
+    for(int Hz:{20,30,50,60,120,144,240})for(double Dt:{1./Hz,double(1.f/static_cast<float>(Hz))})for(int Level:{0,1,2})
+    {
+        Planner P;Check(P.Reset({3,Level,42,true}));
+        for(int I=1;I<=180*Hz;++I)
+        {
+            P.Step(Dt,{0,0,2.5},{});
+            if(I==4*Hz-1)Check(P.DecisionCount()==0);
+            if(I==4*Hz)Check(P.DecisionCount()==1);
+        }
+        const int Scheduled[]={107,221,503};
+        Check(P.DecisionCount()==Scheduled[Level]);
+    }
     Planner A,B;A.Reset({4,2,1});B.Reset({4,2,2});for(int I=0;I<1000;++I){A.Step(.05,{5,1,3},{});B.Step(.05,{5,1,3},{});}Check(Distance(A.GetTargets()[0],B.GetTargets()[0])>.01);
     std::printf("PASS %d AI planner checks (no physical flight claims)\n",Checks);return 0;
 }

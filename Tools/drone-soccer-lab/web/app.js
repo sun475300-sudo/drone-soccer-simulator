@@ -2,7 +2,7 @@
 const $=id=>document.getElementById(id), C=ReviewCore;
 const video=$('video'), overlay=$('overlay'), ctx=overlay.getContext('2d');
 const frameCanvas=document.createElement('canvas'), frameCtx=frameCanvas.getContext('2d',{willReadFrequently:true});
-const state={clips:[],current:null,selected:null,mode:null,drag:null,running:false,adding:false,token:0,loadToken:0,inTime:0,outTime:null,loop:false,lastDraw:-1};
+const state={clips:[],current:null,selected:null,mode:null,drag:null,cancelSeek:null,running:false,adding:false,token:0,loadToken:0,inTime:0,outTime:null,loop:false,lastDraw:-1};
 const colors={A:'#6aaaff',B:'#ff867a',U:'#f5d97a'};
 const roles={striker:'골잡이',defender:'수비',guide:'가이드',unknown:'미확인'};
 const maxProjectBytes=30*1024*1024;
@@ -69,7 +69,7 @@ function renderTracks(){
  for(const tr of project()?.tracks||[]){const item=document.createElement('div');item.className='track'+(tr.id===state.selected?' selected':'');item.tabIndex=0;item.setAttribute('role','button');
   const top=document.createElement('div'),name=document.createElement('strong'),badge=document.createElement('small');name.textContent=tr.name;name.style.color=colors[tr.team];badge.textContent=tr._lost?'재지정 필요':`${tr.points.length}점`;top.append(name,badge);
   const detail=document.createElement('small');detail.textContent=`${tr.team==='U'?'미확인':tr.team+'팀'} · ${roles[tr.role]} · ID ${tr.id.slice(0,6)}`;item.append(top,detail);
-  const choose=()=>{state.selected=tr.id;renderTracks();stats();draw()};item.onclick=choose;item.onkeydown=e=>{if(e.key==='Enter')choose()};root.append(item);
+  const choose=()=>selectTrack(tr);item.onclick=choose;item.onkeydown=e=>{if(e.key==='Enter')choose()};root.append(item);
  }stats();
 }
 function renderEvents(){
@@ -106,6 +106,9 @@ async function existingClip(file){
  return null;
 }
 const settingIds=['fps','sampleRate','threshold','radius','speed'];
+const draftIds=['team','role','trackName','eventType','eventTeam','eventNote'];
+function readDraft(){return Object.fromEntries(draftIds.map(id=>[id,$(id).value]));}
+const defaultDraft=readDraft();
 const defaultRules=$('rules').value;
 function readSettings(){return Object.fromEntries(settingIds.map(id=>[id,Number($(id).value)]));}
 const defaults=readSettings();
@@ -129,8 +132,13 @@ function newClip(file){
 }
 function activate(clip){
  if(state.running){status('추적을 중지한 뒤 영상을 바꾸세요.');return;}if(state.current===clip)return;
- state.loadToken++;
+ state.loadToken++;state.cancelSeek?.();
  video.pause();if(state.current?.url)URL.revokeObjectURL(state.current.url);
+ if(state.current){
+  state.current.draft=readDraft();
+  const draft=clip.draft||defaultDraft;
+  for(const id of draftIds)$(id).value=draft[id];
+ }
  state.current=clip;state.selected=clip.project.tracks[0]?.id||null;state.inTime=0;state.outTime=null;state.loop=false;state.mode=null;state.drag=null;
  clip.url=URL.createObjectURL(clip.file);video.src=clip.url;video.muted=$('mute').checked;$('progress').value=0;$('loop').textContent='구간 반복 꺼짐';$('rangeText').textContent='전체 영상';
  applySettings(clip.project);
@@ -139,13 +147,13 @@ function activate(clip){
 }
 $('fileInput').onchange=async e=>{
  if(state.running||state.adding)return;
- const files=Array.from(e.target.files).filter(f=>f.size),initial=state.current;
+ const files=Array.from(e.target.files).filter(f=>f.size),request=state.loadToken;
  e.target.value='';state.adding=true;e.target.disabled=true;
  try{
   for(const file of files){
    let clip=await existingClip(file);
    if(!clip){clip=newClip(file);state.clips.push(clip)}
-   if(file===files[0]&&state.current===initial&&!state.running)activate(clip);
+   if(file===files[0]&&state.loadToken===request&&!state.running)activate(clip);
   }
  }catch(err){status(err.message)}
  finally{state.adding=false;e.target.disabled=state.running;playlist()}
@@ -157,12 +165,15 @@ video.onloadedmetadata=()=>{
 };
 video.onloadeddata=()=>{status('기체를 선택해 영역을 그리세요. 프로젝트는 JSON으로 저장해야 보존됩니다.');resize()};
 video.onerror=()=>{status('재생하지 못했습니다. HEVC/H.265 원본이면 H.264 MP4로 변환 후 여세요. 손상·미지원 코덱도 확인하세요.');$('modeBadge').textContent='코덱 확인 필요'};
-video.onplay=()=>{$('play').textContent='일시정지'};video.onpause=()=>{$('play').textContent='재생'};
+video.onplay=()=>{cancelDrag();$('play').textContent='일시정지'};video.onpause=()=>{$('play').textContent='재생'};
+video.onseeking=cancelDrag;
 function seekTo(t){
+ state.cancelSeek?.();
  t=C.clamp(t,0,Math.max(0,video.duration-.001));
  if(Math.abs(video.currentTime-t)<.00001&&video.readyState>=2){draw();return Promise.resolve()}
  return new Promise((resolve,reject)=>{const timeout=setTimeout(()=>finish(Error('해당 시점의 프레임을 읽지 못했습니다. 다른 시점 또는 H.264 파일로 확인하세요.')),8000);
-  function finish(err){clearTimeout(timeout);video.removeEventListener('seeked',ok);video.removeEventListener('error',fail);err?reject(err):resolve();}
+  function finish(err){state.cancelSeek=null;clearTimeout(timeout);video.removeEventListener('seeked',ok);video.removeEventListener('error',fail);err?reject(err):resolve();}
+  state.cancelSeek=()=>finish();
   const ok=()=>{draw();finish()},fail=()=>finish(Error('영상 디코딩 오류'));video.addEventListener('seeked',ok,{once:true});video.addEventListener('error',fail,{once:true});video.currentTime=t;
  });
 }
@@ -178,39 +189,65 @@ function clockLoop(){
   if(Math.abs(t-state.lastDraw)>.0001){draw();state.lastDraw=t;}
  }requestAnimationFrame(clockLoop);
 }requestAnimationFrame(clockLoop);
-function pickMode(mode){if(!requireVideo()||state.running)return;if(mode==='correct'&&!selected()){status('수정할 기체를 먼저 선택하세요.');return;}if(mode==='add'&&project().tracks.length>=10){status('시험판은 영상당 기체 10대까지 기록합니다.');return;}video.pause();state.mode=mode;$('modeBadge').textContent=mode==='add'?'기체 영역 선택':'위치 재지정';status('기체를 둘러싸는 사각형을 드래그하세요. 그물이나 배경이 너무 많이 들어가지 않게 선택합니다.');}
+function clearPick(){
+ if(!state.mode)return;
+ state.mode=null;$('modeBadge').textContent='수동 복기';
+ if(state.drag){state.drag=null;draw()}
+}
+function selectTrack(tr){
+ if(state.mode?.track&&state.mode.track!==tr){
+  clearPick();status('선택 기체가 바뀌어 위치 수정을 취소했습니다.');
+ }
+ state.selected=tr?.id??null;renderTracks();draw();
+}
+function pickMode(kind){
+ if(!requireVideo()||state.running)return;
+ const track=kind==='correct'?selected():null;
+ if(kind==='correct'&&!track){status('수정할 기체를 먼저 선택하세요.');return;}
+ if(kind==='add'&&project().tracks.length>=10){status('시험판은 영상당 기체 10대까지 기록합니다.');return;}
+ video.pause();clearPick();state.mode={kind,track};
+ $('modeBadge').textContent=kind==='add'?'기체 영역 선택':'위치 재지정';
+ status('기체를 둘러싸는 사각형을 드래그하세요. 그물이나 배경이 너무 많이 들어가지 않게 선택합니다.');
+}
 $('addTrack').onclick=()=>pickMode('add');$('correctTrack').onclick=()=>pickMode('correct');
 function coords(e){const r=overlay.getBoundingClientRect();return{x:C.clamp((e.clientX-r.left)/r.width,0,1),y:C.clamp((e.clientY-r.top)/r.height,0,1)}}
 function dragBox(){const {a,b}=state.drag;return{x:Math.min(a.x,b.x),y:Math.min(a.y,b.y),w:Math.abs(a.x-b.x),h:Math.abs(a.y-b.y)}}
-overlay.onpointerdown=e=>{if(!state.mode||state.running||!requireVideo())return;const p=coords(e);state.drag={a:p,b:p};overlay.setPointerCapture(e.pointerId);draw()};
-overlay.onpointermove=e=>{if(state.drag){state.drag.b=coords(e);draw()}};
-overlay.onpointercancel=()=>{state.drag=null;draw()};
-overlay.onpointerup=e=>{
- if(!state.drag)return;state.drag.b=coords(e);const b=dragBox();state.drag=null;
- if(b.w*video.videoWidth<6||b.h*video.videoHeight<6){status('영역이 너무 작습니다. 기체 전체를 포함하도록 다시 그리세요.');draw();return;}
- let tr=selected();
- if(state.mode==='add'){tr={id:uid(),name:$('trackName').value.trim()||`${$('team').value==='U'?'미확인':$('team').value} 기체 ${project().tracks.length+1}`,team:$('team').value,role:$('role').value,points:[]};project().tracks.push(tr);state.selected=tr.id;}
- else if(!tr)return;
- if(tr.points.some(p=>p.t>video.currentTime+.001)&&!confirm('이 기체의 현재 시점 이후 궤적은 삭제하고 다시 기록합니다. 계속할까요?')){state.mode=null;draw();return;}
- tr.points=tr.points.filter(p=>p.t<video.currentTime-.001);tr.points.push({t:video.currentTime,x:b.x+b.w/2,y:b.y+b.h/2,w:b.w,h:b.h,confidence:1,source:'manual',segment:uid()});
- tr._lost=false;state.mode=null;$('modeBadge').textContent='수동 복기';$('trackName').value='';dirty();renderTracks();draw();status('수동 기준점을 기록했습니다. 짧은 종료점을 지정하고 추적을 시작하세요.');
+function cancelDrag(){
+ if(!state.drag)return;
+ state.drag=null;draw();status('영상이 이동해 영역 선택을 취소했습니다. 원하는 장면에서 다시 드래그하세요.');
+}
+function ownsDrag(e){return state.drag&&state.drag.pointerId===e.pointerId;}
+overlay.onpointerdown=e=>{
+ if(!state.mode||state.drag||state.running||video.seeking||!requireVideo())return;
+ video.pause();const p=coords(e);state.drag={a:p,b:p,t:video.currentTime,pointerId:e.pointerId};overlay.setPointerCapture(e.pointerId);draw();
 };
-$('removeTrack').onclick=()=>{const tr=selected();if(!tr||state.running)return;if(confirm(`${tr.name}의 궤적 전체를 삭제할까요?`)){project().tracks=project().tracks.filter(t=>t.id!==tr.id);state.selected=project().tracks[0]?.id||null;dirty();renderTracks();draw()}};
+overlay.onpointermove=e=>{if(ownsDrag(e)){state.drag.b=coords(e);draw()}};
+overlay.onlostpointercapture=overlay.onpointercancel=e=>{if(ownsDrag(e)){state.drag=null;draw()}};
+overlay.onpointerup=e=>{
+ if(!ownsDrag(e))return;
+ if(video.seeking||!video.paused||state.drag.t!==video.currentTime)return cancelDrag();
+ state.drag.b=coords(e);const b=dragBox();state.drag=null;
+ if(b.w*video.videoWidth<6||b.h*video.videoHeight<6){status('영역이 너무 작습니다. 기체 전체를 포함하도록 다시 그리세요.');draw();return;}
+ let tr=state.mode.track;
+ if(state.mode.kind==='add'){tr={id:uid(),name:$('trackName').value.trim()||`${$('team').value==='U'?'미확인':$('team').value} 기체 ${project().tracks.length+1}`,team:$('team').value,role:$('role').value,points:[]};project().tracks.push(tr);state.selected=tr.id;}
+ clearPick();
+ if(tr.points.some(p=>p.t>video.currentTime+.001)&&!confirm('이 기체의 현재 시점 이후 궤적은 삭제하고 다시 기록합니다. 계속할까요?')){draw();return;}
+ tr.points=tr.points.filter(p=>p.t<video.currentTime-.001);tr.points.push({t:video.currentTime,x:b.x+b.w/2,y:b.y+b.h/2,w:b.w,h:b.h,confidence:1,source:'manual',segment:uid()});
+ tr._lost=false;$('trackName').value='';dirty();renderTracks();draw();status('수동 기준점을 기록했습니다. 짧은 종료점을 지정하고 추적을 시작하세요.');
+};
+$('removeTrack').onclick=()=>{const tr=selected();if(!tr||state.running)return;if(confirm(`${tr.name}의 궤적 전체를 삭제할까요?`)){project().tracks=project().tracks.filter(t=>t.id!==tr.id);dirty();selectTrack(project().tracks[0])}};
 function busy(on){state.running=on;for(const id of ['fileInput','loadProject','play','backFrame','nextFrame','seek','addTrack','correctTrack','removeTrack','analyze','markIn','markOut','loop','sampleRate','radius','threshold'])$(id).disabled=on;$('modeBadge').textContent=on?'추적 처리 중':'수동 복기';}
-$('stop').onclick=()=>{state.token++;status('중지 요청됨. 현재 프레임 처리가 끝나면 멈춥니다.');};
+$('stop').onclick=()=>{state.token++;if(state.running)state.cancelSeek?.();status('중지 요청됨. 현재 프레임 처리가 끝나면 멈춥니다.');};
 $('analyze').onclick=async()=>{
- if(!requireVideo()||state.running)return;video.pause();state.mode=null;const p=project(),start=video.currentTime,end=state.outTime??video.duration;
+ if(!requireVideo()||state.running)return;video.pause();clearPick();const p=project(),start=video.currentTime,end=state.outTime??video.duration;
  if(end<=start+.005){status('종료점이 현재 위치보다 뒤에 있어야 합니다.');return;}
- const fps=Number($('sampleRate').value),threshold=Number($('threshold').value),radius=C.clamp(Number($('radius').value)||36,8,100),f=frame();
+ const fps=Number($('sampleRate').value);
+ if(start+1/fps>end+.00001){status('다음 표본을 기록하기에 구간이 짧습니다. 종료점을 늦추거나 분석 표본 수를 늘리세요.');return;}
+ const threshold=Number($('threshold').value),radius=C.clamp(Number($('radius').value)||36,8,100),f=frame();
  let active=[];
  for(const tr of p.tracks){const pt=latest(tr.points,start);if(!pt||Math.abs(pt.t-start)>.10)continue;const b={x:(pt.x-pt.w/2)*f.width,y:(pt.y-pt.h/2)*f.height,w:pt.w*f.width,h:pt.h*f.height};active.push({tr,box:b,template:C.patch(f,b),segment:pt.segment})}
  if(!active.length){status('현재 장면에 기준점이 없습니다. 기체를 추가하거나 위치를 수정한 뒤 시작하세요.');return;}
- if(active.some(a=>a.tr.points.some(pt=>pt.t>start+.001))&&!confirm('현재 시점 이후 해당 기체의 기존 궤적을 지우고 다시 추적할까요?'))return;
- for(const a of active){
-  const kept=a.tr.points.filter(pt=>pt.t<=start+.001);
-  if(kept.length!==a.tr.points.length){a.tr.points=kept;dirty()}
-  a.tr._lost=false;
- }
+ if(active.some(a=>a.tr.points.some(pt=>pt.t>start+.001))&&!confirm('새 추적점이 기록된 기체는 현재 시점 이후 기존 궤적이 삭제됩니다. 다시 추적할까요?'))return;
  const token=++state.token;state.loadToken++;busy(true);let processed=0,lost=0;
  try{
   for(let step=1;start+step/fps<=end+.00001;step++){
@@ -219,6 +256,10 @@ $('analyze').onclick=async()=>{
    for(let i=0;i<candidates.length;i++)for(let j=i+1;j<candidates.length;j++){const a=candidates[i].found,b=candidates[j].found;if(Math.hypot(a.x+a.w/2-b.x-b.w/2,a.y+a.h/2-b.y-b.h/2)<Math.min(a.w,a.h,b.w,b.h)*.45){candidates[i].collision=candidates[j].collision=true}}
    active=[];
    for(const a of candidates){const b=a.found;if(b.score<threshold||a.collision){a.tr._lost=true;lost++;continue;}
+    if(step===1){
+     a.tr.points=a.tr.points.filter(pt=>pt.t<=start+.001);
+     a.tr._lost=false;
+    }
     a.tr.points.push({t:video.currentTime,x:(b.x+b.w/2)/im.width,y:(b.y+b.h/2)/im.height,w:b.w/im.width,h:b.h/im.height,confidence:b.score,source:'template',segment:a.segment});
     dirty();a.box=b;active.push(a);
    }
@@ -293,13 +334,19 @@ $('loadProject').onchange=async e=>{
   if(!confirmRestore(!p.video.fingerprint)){status('프로젝트 불러오기를 취소했습니다.');return}
   p.video={...p.video,...clip.project.video};
   state.current.project=p;state.current.dirty=false;state.selected=p.tracks[0]?.id||null;
-  video.pause();state.mode=null;state.drag=null;
+  video.pause();clearPick();
   applySettings(p);renderTracks();renderEvents();draw();status('프로젝트를 복원했습니다. 이어서 추적할 장면에서 기체 위치를 확인하세요.');
  }catch(err){if(current())status('프로젝트 불러오기 실패: '+err.message)}
 };
 $('exportTracks').onclick=()=>{if(!requireVideo())return;const rows=[['video','track_id','name','team','role','time_seconds','x_normalized','y_normalized','x_pixels','y_pixels','width_normalized','height_normalized','similarity','source','segment','coordinates']];for(const tr of project().tracks)for(const p of tr.points)rows.push([project().video.name,tr.id,tr.name,tr.team,tr.role,p.t,p.x,p.y,p.x*video.videoWidth,p.y*video.videoHeight,p.w,p.h,p.confidence,p.source,p.segment,'image_2D_not_world']);saveText(stem()+'.tracks.csv',C.csv(rows),'text/csv;charset=utf-8')};
 $('exportEvents').onclick=()=>{if(!requireVideo())return;const rows=[['video','time_seconds','team','type','note','source']];for(const e of project().events)rows.push([project().video.name,e.t,e.team,e.type,e.note,'manual']);saveText(stem()+'.events.csv',C.csv(rows),'text/csv;charset=utf-8')};
-$('snapshot').onclick=()=>{if(!requireVideo())return;const c=document.createElement('canvas');c.width=video.videoWidth;c.height=video.videoHeight;const x=c.getContext('2d');x.drawImage(video,0,0);x.drawImage(overlay,0,0);c.toBlob(b=>{if(b)saveBlob(stem()+'_'+video.currentTime.toFixed(3)+'.png',b)})};
+$('snapshot').onclick=()=>{
+ if(!requireVideo())return;
+ const name=stem()+'_'+video.currentTime.toFixed(3)+'.png';
+ const c=document.createElement('canvas');c.width=video.videoWidth;c.height=video.videoHeight;
+ const x=c.getContext('2d');x.drawImage(video,0,0);x.drawImage(overlay,0,0);
+ c.toBlob(b=>{if(b)saveBlob(name,b)});
+};
 const esc=x=>String(x??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 $('report').onclick=()=>{if(!requireVideo())return;const p=project();let table='';for(const tr of p.tracks){const m=C.metric(tr.points,video.videoWidth,video.videoHeight);table+=`<tr><td>${esc(tr.name)}</td><td>${esc(tr.team)}</td><td>${esc(roles[tr.role])}</td><td>${tr.points.length}</td><td>${m.meanSpeed===null?'미산출':m.meanSpeed.toFixed(1)}</td><td>${m.distance.toFixed(1)}</td></tr>`;}
  const events=p.events.map(e=>`<tr><td>${time(e.t)}</td><td>${esc(e.team)}</td><td>${esc(e.type)}</td><td>${esc(e.note)}</td></tr>`).join('');
@@ -309,4 +356,4 @@ $('report').onclick=()=>{if(!requireVideo())return;const p=project();let table='
 $('helpButton').onclick=()=>{$('help').showModal()};$('closeHelp').onclick=()=>{$('help').close()};
 $('quitButton').onclick=async()=>{if(state.clips.some(c=>c.dirty)&&!confirm('저장하지 않은 복기 내용이 있습니다. JSON을 저장하지 않고 종료할까요?'))return;state.token++;try{const r=await fetch('quit',{method:'POST',headers:{'X-Lab-Request':'shutdown'}});if(!r.ok)throw Error('종료 응답 오류');state.clips.forEach(c=>c.dirty=false);video.pause();status('프로그램을 종료했습니다. 이 브라우저 탭을 닫으세요.');$('modeBadge').textContent='종료됨'}catch(e){status('종료 요청 실패. 실행 창을 닫거나 작업 관리자에서 DroneSoccerLab을 종료하세요.')}};
 window.addEventListener('beforeunload',e=>{if(state.clips.some(c=>c.dirty)){e.preventDefault();e.returnValue=''}});
-document.addEventListener('keydown',e=>{if((e.ctrlKey||e.metaKey)&&e.key.toLowerCase()==='s'){e.preventDefault();$('saveProject').click();return;}if(['INPUT','SELECT','TEXTAREA'].includes(document.activeElement.tagName)||$('help').open)return;if(e.code==='Space'){e.preventDefault();$('play').click()}if(e.key==='ArrowLeft'){e.preventDefault();step(-1).catch(x=>status(x.message))}if(e.key==='ArrowRight'){e.preventDefault();step(1).catch(x=>status(x.message))}if(e.key==='Escape'){state.mode=null;state.drag=null;draw()}});
+document.addEventListener('keydown',e=>{if((e.ctrlKey||e.metaKey)&&e.key.toLowerCase()==='s'){e.preventDefault();$('saveProject').click();return;}if(['INPUT','SELECT','TEXTAREA'].includes(document.activeElement.tagName)||$('help').open)return;if(e.code==='Space'){e.preventDefault();$('play').click()}if(e.key==='ArrowLeft'){e.preventDefault();step(-1).catch(x=>status(x.message))}if(e.key==='ArrowRight'){e.preventDefault();step(1).catch(x=>status(x.message))}if(e.key==='Escape')clearPick()});

@@ -150,11 +150,19 @@ def corpus(folder):
     add("oversize-65537", b=text + b" " * (65537 - len(text)))
     add("F6-JSONL-not-result", b=b'{"event":"start","aircraft":[]}\n{"event":"stop","aircraft":[]}\n')
     add("top-level-array", b=b"[]")
+    add("fractional-offset", b=dict(fixture(2), ended_utc="2026-01-01T00:03:10+00:00:00.500"))
+    add("invalid-extra-value", b=dict(fixture(2), extra=["\udfff"]))
+    add("invalid-extra-key", b=dict(fixture(2), extra={"\ud800": 1}))
+    extra = "value"
+    for _ in range(63):
+        extra = [extra]
+    add("depth-limit", b=dict(fixture(2), extra=extra))
+    add("over-depth-limit", b=dict(fixture(2), extra=[extra]))
     require(len({row["id"] for row in cases}) == len(cases), "Fixture case IDs must be unique")
     require(len({row[key] for row in cases for key in ("reference", "candidate")}) == len(cases) * 2, "Fixture filenames must be unique")
     manifest = dict(schema=1, scope=SCOPE, records_are_synthetic=True,
                     expected_from="Scripts/compare-ai-results.py", CLI_sha256=digest(SCRIPT),
-                    native_extra_constraints_not_exercised=["depth over 64", "unknown-field malformed surrogate", "noncanonical Python-only ISO representations"],
+                    native_extra_constraints_not_exercised=["other noncanonical ISO representations"],
                     cases=cases)
     save(folder / "manifest.json", manifest)
     save(folder / "SYNTHETIC-ONLY.json", dict(scope=SCOPE, test_session_false_is_not_human_evidence=True))

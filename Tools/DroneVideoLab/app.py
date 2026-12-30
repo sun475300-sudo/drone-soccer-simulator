@@ -60,6 +60,9 @@ class App(tk.Tk):
         self.loop = tk.BooleanVar(value=False)
         self.event_type = tk.StringVar(value="공격시도")
         self.note = tk.StringVar()
+        self.draft_fields = (self.label, self.team, self.event_type, self.note)
+        self.default_draft = tuple(field.get() for field in self.draft_fields)
+        self.drafts = {}
         self.status = tk.StringVar(value="영상 열기 → 일시정지 → 기체 주변 드래그 → 한 프레임씩 검토")
         self.details = tk.StringVar(value="로컬 전용 · 영상 업로드 없음 · 소리 없이 재생")
         self.stats = tk.StringVar(value="기록 없음")
@@ -70,7 +73,7 @@ class App(tk.Tk):
         self.bind("<Left>", lambda e:self.key(e,lambda:self.step(-1)))
         self.bind("<Right>", lambda e:self.key(e,lambda:self.step(1)))
         self.bind("<Control-s>", lambda e:self.guard(self.save))
-        self.bind("<Control-z>", lambda e:self.guard(self.undo))
+        self.bind("<Control-z>", lambda e:self.key(e,self.undo))
         self.bind("<F1>", lambda e:self.help())
         self.after(150,self.poll)
 
@@ -195,8 +198,17 @@ class App(tk.Tk):
         chosen=self.files.curselection()
         if chosen and self.check_dirty():self.open_video(self.playlist[chosen[0]])
 
+    def switch_draft(self,source,info):
+        if self.project:
+            key=(self.source,self.project["video"]["sha256"])
+            self.drafts[key]=tuple(field.get() for field in self.draft_fields)
+        draft=self.drafts.pop((source,info["sha256"]),self.default_draft)
+        for field,value in zip(self.draft_fields,draft):
+            field.set(value)
+
     def open_video(self,path,project=None):
         self.playing=False
+        video_path=Path(path).resolve()
         info=core.video_info(path)
         if project and project["video"]["sha256"] != info["sha256"]:
             raise ValueError("프로젝트와 영상의 SHA-256이 다릅니다. 원본 영상을 선택하세요.")
@@ -206,7 +218,8 @@ class App(tk.Tk):
         try:frame,stamp,source=core.read_frame(cap,0,info["fps"])
         except Exception:cap.release();raise
         if self.cap:self.cap.release()
-        self.cap=cap;self.source=Path(path).resolve();self.project=project or core.new_project(info)
+        self.switch_draft(video_path,info)
+        self.cap=cap;self.source=video_path;self.project=project or core.new_project(info)
         self.project_path=None;self.raw=frame;self.index=0;self.time_s=stamp;self.time_source=source
         self.engines.clear();self.segments.clear();self.active_id=None;self.undo_state=None;self.dirty=False
         self.segment=max((p["segment"] for t in self.project["tracks"].values() for p in t["samples"]),default=0)
@@ -507,6 +520,14 @@ def smoke_test(folder: str):
     try:
         source=root/"synthetic.mp4";synthetic_video(source)
         app=App();app.update();app.open_video(source);app.update()
+        assert app.source==source and app.time_source in ("container_pts","fps_estimate")
+        app.note.set("첫 영상");app.team.set("Blue");app.event_type.set("득점 후보")
+        other=root/"second.mp4"
+        synthetic_video(other);app.open_video(other)
+        assert not app.note.get() and app.team.get()=="Red" and app.event_type.get()=="공격시도"
+        app.open_video(source)
+        assert app.note.get()=="첫 영상" and app.team.get()=="Blue" and app.event_type.get()=="득점 후보"
+        app.note.set("")
         app.label.set("합성 검증 기체");app.seed((35,70,24,24))
         for _ in range(15):app.advance()
         app.update()

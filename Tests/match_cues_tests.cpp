@@ -318,6 +318,31 @@ void TestCountdownRatesAndMute()
     }
 }
 
+void TestCountdownAfterSessionReset()
+{
+    for(bool Muted:{false,true})
+    {
+        Generator Cues;
+        Options Settings{};
+        Settings.Mute=Muted;
+        Expect(Cues.Configure(Settings)==Rejection::None,"countdown settings accepted");
+        const CueType Countdown=Muted?CueType::CountdownVisual:CueType::CountdownAudio;
+        Snapshot Before{},After{};
+        Before.Phase=Phase::Playing;
+        Before.CurrentSet=1;
+        Before.RemainingS=10.5;
+        After=Before;
+        After.RemainingS=.5;
+        static_cast<void>(Cues.Observe(Before,1U));
+        Expect(CountType(Cues.Observe(After,1U),Countdown)==10,"first session emits all countdown cues");
+        static_cast<void>(Cues.Observe(Before,1U));
+        Expect(CountType(Cues.Observe(After,1U),Countdown)==0,"rewinding the same session does not replay countdowns");
+        const FrameResult Reset=Cues.Observe(Before,2U);
+        Expect(Reset.ResetApplied&&Reset.CueCount==0U,"a new epoch in the same set and phase resets silently");
+        Expect(CountType(Cues.Observe(After,2U),Countdown)==10,"new session emits its own countdown cues");
+    }
+}
+
 void TestInvalidSnapshotsAndResetBorder()
 {
     MatchRules Rules;
@@ -369,6 +394,7 @@ int main()
     TestScoreDiscontinuitiesAndOptions();
     TestPhaseNoticesAndLastTenSeconds();
     TestCountdownRatesAndMute();
+    TestCountdownAfterSessionReset();
     TestInvalidSnapshotsAndResetBorder();
     std::cout<<"Scope: portable MatchRules presentation-cue state tests only; no Unreal build/runtime, physical controller, other-PC, network, or human playtest.\n";
     std::cout<<Checks<<" checks, "<<Failures<<" failures\n";

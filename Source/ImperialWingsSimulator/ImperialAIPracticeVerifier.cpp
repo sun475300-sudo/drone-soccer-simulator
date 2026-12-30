@@ -44,7 +44,11 @@ void AImperialAIPracticeVerifier::Tick(float Dt)
         if(GEngine)GEngine->SetMaxFPS(Capture.IsEmpty()?0:60);
         M->ResetMatch();M->ChangeView(1);if(H->IsRadioPanelOpen())H->ToggleRadioPanel();
         Check(TEXT("invalid count difficulty and zero seed rejected"),!M->StartAIPractice({2,0,1})&&!M->StartAIPractice({3,3,1})&&!M->StartAIPractice({3,0,0}));
-        M->StartMatch();Check(TEXT("official match rejects AI"),!M->StartAIPractice({3,0,1})&&!M->IsAutonomyAllowed());M->ResetMatch();
+        M->StartMatch();Check(TEXT("official match rejects AI"),!M->StartAIPractice({3,0,1})&&!M->IsAutonomyAllowed());
+        H->NotifyHitBoxClick(TEXT("AI_Open"));H->NotifyHitBoxClick(TEXT("AI_Start"));H->NotifyHitBoxClick(TEXT("Reset"));
+        Check(TEXT("official match survives queued AI start and modal reset"),H->IsAIPracticePanelOpen()&&!M->IsAutonomyAllowed()&&!M->IsAIPracticeActive());
+        H->NotifyHitBoxClick(TEXT("AI_Close"));H->NotifyHitBoxClick(TEXT("Reset"));
+        Check(TEXT("closing AI panel permits reset to practice"),!H->IsPilotMenuOpen()&&M->IsAutonomyAllowed()&&!M->IsAIPracticeActive());
         M->ChangeView(4);Check(TEXT("audience view rejects AI"),PC->IsReadOnlyView()&&!M->StartAIPractice({3,0,1}));M->ChangeView(1);
         Stage=1;Age=0;return;
     }
@@ -97,18 +101,51 @@ void AImperialAIPracticeVerifier::Tick(float Dt)
         if(Case==0)
         {
             H->NotifyHitBoxClick(TEXT("AI_Close"));
+            for(int32 View:{4,5})
+            {
+                M->ChangeView(View);
+                H->NotifyHitBoxClick(TEXT("AI_Open"));
+                H->NotifyHitBoxClick(TEXT("AI_Stop"));
+                Check(TEXT("read-only AI panel cannot land opponents"),PC->IsReadOnlyView()&&M->GetView()==View&&
+                    H->IsAIPracticePanelOpen()&&M->IsAIPracticeActive()&&!M->IsAILanding(),View);
+                H->NotifyHitBoxClick(TEXT("AI_Close"));
+                H->NotifyHitBoxClick(TEXT("AI_StopFlight"));
+                Check(TEXT("read-only panel closes without accepting a queued flight stop"),!H->IsPilotMenuOpen()&&
+                    M->IsAIPracticeActive()&&!M->IsAILanding()&&M->GetDrone(6)->IsArmed(),View);
+            }
+            M->ChangeView(1);
             auto* Player=M->GetSelectedDrone();
             const bool Armed=Player->SetArmed(true);
             const uint64 Generation=PC->GetInputContextGeneration();
             const auto StillManual=[&](){return Armed&&Player->IsArmed()&&!Player->IsAutonomousEnabled()&&
                 !H->IsPilotMenuOpen()&&PC->GetInputContextGeneration()==Generation;};
+            const auto RosterLocked=[&]()
+            {
+                const FString Notice=M->GetNotice();
+                H->NotifyHitBoxClick(TEXT("Drone_0"));H->NotifyHitBoxClick(TEXT("Drone_1"));H->NotifyHitBoxClick(TEXT("Drone_6"));
+                return M->GetSelected()==0&&M->GetNotice()==Notice&&StillManual();
+            };
+            Check(TEXT("queued AI roster clicks preserve pilot and notice"),RosterLocked());
             H->NotifyHitBoxClick(TEXT("AI_Open"));
             Check(TEXT("queued settings click cannot interrupt manual AI practice"),StillManual()&&!M->IsAILanding());
             H->NotifyHitBoxClick(TEXT("AI_StopFlight"));
             Check(TEXT("direct AI stop preserves armed pilot and input context"),StillManual()&&M->IsAILanding());
+            Check(TEXT("queued roster clicks preserve landing guidance"),RosterLocked());
+            M->SelectNext();
+            Check(TEXT("Tab waits for AI landing without changing pilot"),M->GetSelected()==0&&StillManual()&&
+                M->GetNotice()==TEXT("Wait for AI landing to finish before changing aircraft."));
             H->NotifyHitBoxClick(TEXT("AI_StopFlight"));H->NotifyHitBoxClick(TEXT("AI_Open"));
             Check(TEXT("repeated clicks during AI landing preserve manual control"),StillManual()&&M->IsAILanding());
-            Player->SetArmed(false);
+        }
+        else if(Case==1)
+        {
+            H->NotifyHitBoxClick(TEXT("AI_Close"));
+            H->NotifyHitBoxClick(TEXT("AI_StopFlight"));
+            Check(TEXT("toolbar stop also lands opponents before pilot arm"),M->IsAILanding()&&
+                !H->IsPilotMenuOpen()&&!M->GetSelectedDrone()->IsArmed()&&!M->GetSelectedDrone()->IsAutonomousEnabled());
+            H->NotifyHitBoxClick(TEXT("AI_Open"));
+            Check(TEXT("disarmed pilot can view settings during AI landing"),M->IsAILanding()&&H->IsAIPracticePanelOpen());
+            H->NotifyHitBoxClick(TEXT("AI_Close"));
         }
         else {H->NotifyHitBoxClick(TEXT("AI_Stop"));H->NotifyHitBoxClick(TEXT("AI_Close"));}
         Check(TEXT("stop begins landing without teleport or instant motor cut"),M->IsAILanding()&&M->GetDrone(6)->IsArmed()&&M->GetDrone(6)->GetActorLocation().Z>70);
@@ -119,7 +156,19 @@ void AImperialAIPracticeVerifier::Tick(float Dt)
         if(M->IsAIPracticeActive()&&Age<30)return;
         bool Landed=!M->IsAIPracticeActive();for(int32 I=6;I<6+Count;++I)Landed&=!M->GetDrone(I)->IsArmed()&&!M->GetDrone(I)->IsAutonomousEnabled()&&M->GetDrone(I)->GetActorLocation().Z<32;
         Check(TEXT("all AI landed and disarmed within 30 seconds"),Landed,Age);
-        if(Case==0)M->ToggleFlightRecording();
+        if(Case==0)
+        {
+            auto* Player=M->GetSelectedDrone();
+            const uint64 Generation=PC->GetInputContextGeneration();
+            H->NotifyHitBoxClick(TEXT("AI_Open"));
+            Check(TEXT("AI landing completion preserves manual control on a queued settings click"),
+                Player->IsArmed()&&!Player->IsAutonomousEnabled()&&!H->IsPilotMenuOpen()&&PC->GetInputContextGeneration()==Generation);
+            Player->SetArmed(false);
+            H->NotifyHitBoxClick(TEXT("AI_Open"));
+            Check(TEXT("AI settings reopen after manual disarm"),H->IsAIPracticePanelOpen());
+            H->NotifyHitBoxClick(TEXT("AI_Close"));
+            M->ToggleFlightRecording();
+        }
         M->ResetMatch();M->StartMatch();bool Quiet=true;for(auto D:M->GetDrones())Quiet&=!D->IsArmed()&&!D->IsAutonomousEnabled();
         Check(TEXT("reset followed by official start leaves all motors off"),Quiet&&!M->IsAutonomyAllowed());M->ResetMatch();
         ++Case;if(!Capture.IsEmpty()){Finish();return;}

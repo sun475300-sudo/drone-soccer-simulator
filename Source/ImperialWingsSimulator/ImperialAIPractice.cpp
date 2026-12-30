@@ -30,7 +30,7 @@ bool AImperialMatchManager::StartAIPractice(ImperialAI::Settings Settings)
         auto* D=GetDrone(AISettings.FirstId()+I);D->SetEquipmentInspection(false);D->SetAutonomousEnabled(true);
         const auto P=Settings.Duel&&I==0?ImperialAI::Point{6.5,0,1.2}:AIPlanner.GetTargets()[I-(Settings.Duel?1:0)];D->SetAutonomousTarget(FVector(P.X,P.Y,P.Z)*100.);
     }
-    Log(Settings.Duel?TEXT("AI duel started: red striker + defenders launching. Blue striker stays manual. 3 minutes; RESET starts over."):TEXT("AI defenders launching. Blue striker stays DISARMED: close menu, then arm manually at low throttle."));return true;
+    Log(Settings.Duel?TEXT("AI duel started: red striker + defenders launching. Blue striker stays manual. 3 minutes; RESET starts over."):TEXT("Arm the blue striker manually at low throttle."));return true;
 }
 void AImperialMatchManager::StopAIPractice()
 {
@@ -49,7 +49,6 @@ void AImperialMatchManager::TickAIPractice(float Dt)
 {
     if(!IsAIPracticeActive())return;
     if(!IsAutonomyAllowed()){FinishAIResult(TEXT("mode_changed"));for(int32 I=0;I<AISettings.Count;++I)GetDrone(AISettings.FirstId()+I)->SetAutonomousEnabled(false);Mode=EImperialMode::Manual;return;}
-    AIAge+=Dt;
     if(Mode==EImperialMode::AIPractice)
     {
         const FVector P=GetDrone(0)->GetActorLocation()/100.,V=GetDrone(0)->GetBodyMesh()->GetPhysicsLinearVelocity()/100.;
@@ -88,7 +87,7 @@ void AImperialMatchManager::TickAIPractice(float Dt)
             D->SetAutonomousTarget(FVector(T.X,T.Y,T.Z)*100.);
         }
         // A finite practice session avoids unattended battery depletion.
-        if(AIAge>=180){SnapshotAIResult(TEXT("time_limit"));StopAIPractice();}
+        if(AIAge>=drone_soccer::RuleProfileFIDA40::SetSeconds){SnapshotAIResult(TEXT("time_limit"));StopAIPractice();}
     }
     else
     {

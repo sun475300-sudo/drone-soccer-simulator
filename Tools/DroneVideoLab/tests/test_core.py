@@ -113,6 +113,39 @@ class CoreTests(unittest.TestCase):
         self.assertEqual(core.sha256_file(p),'ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad')
     def test_export_original_protected(self):
         with self.assertRaises(ValueError):core.export_video(self.root/'a.mp4',self.root/'a.mp4',self.project)
+    def test_replaced_video_cannot_overwrite_existing_review(self):
+        source=self.root/'match.mp4';target=self.root/'review.mp4'
+        target.write_bytes(b'previous review')
+        def write_video(frame):
+            writer=cv2.VideoWriter(str(source),cv2.VideoWriter_fourcc(*'mp4v'),30,(220,150))
+            try:
+                self.assertTrue(writer.isOpened())
+                writer.write(frame)
+            finally:writer.release()
+        write_video(self.first)
+        project=core.new_project(core.video_info(source))
+        write_video(self.second)
+        with self.assertRaisesRegex(ValueError,"원본 영상이 변경"):
+            core.export_video(source,target,project)
+        self.assertEqual(target.read_bytes(),b'previous review')
+        self.assertEqual(set(self.root.iterdir()),{source,target})
+    def test_cancel_after_last_frame_preserves_previous_export(self):
+        source=self.root/'game.mp4';target=self.root/'review.mp4'
+        writer=cv2.VideoWriter(str(source),cv2.VideoWriter_fourcc(*'mp4v'),30,(220,150))
+        try:
+            self.assertTrue(writer.isOpened())
+            for _ in range(31):writer.write(self.first)
+        finally:writer.release()
+        original=source.read_bytes();target.write_bytes(b'previous export')
+        project=core.new_project(core.video_info(source))
+        cancel=threading.Event()
+        def progress(done,total):
+            if done==total:cancel.set()
+        with self.assertRaises(InterruptedError):core.export_video(source,target,project,cancel,progress)
+        self.assertTrue(cancel.is_set())
+        self.assertEqual(source.read_bytes(),original)
+        self.assertEqual(target.read_bytes(),b'previous export')
+        self.assertEqual(set(self.root.iterdir()),{source,target})
     def test_export_preserves_source_named_like_partial_file(self):
         source=self.root/'game.partial.mp4';target=self.root/'game.mp4'
         writer=cv2.VideoWriter(str(source),cv2.VideoWriter_fourcc(*'mp4v'),30,(220,150))

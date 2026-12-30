@@ -56,6 +56,8 @@ class PlannerSession:
         self.return_anchors = {}
         self.soccer = None
         self.recovery_positions = None
+        self.pending_start = None
+        self.pending_pad_check = False
         self.mode = None
         self.generation = 0
         self.last_request = 0
@@ -167,6 +169,8 @@ class GuidanceBridge:
         self.rival = soccer.Rival(memory, len(LEVELS)-1)
         self.soccer = None
         self.recovery_positions = None
+        self.pending_start = None
+        self.pending_pad_check = False
         self.lock = threading.Lock()
         self.waypoints: dict[int, int] = {}
         self.hold_positions: dict[int, np.ndarray] = {}
@@ -204,6 +208,8 @@ class GuidanceBridge:
             self.return_anchors.clear()
             self.soccer = None
             self.recovery_positions = None
+            self.pending_start = None
+            self.pending_pad_check = False
             self.mode = None
             self.requests = 0
             self.sessions.clear()
@@ -354,18 +360,31 @@ class GuidanceBridge:
         """Recognise RESET while the fleet is still on its pads, even if someone takes off before AUTO."""
         playing = mode == "mission" and self.play == "soccer" and len(drones) == 10
         match = plan.soccer
+        # An AUTO can reach the bridge before the full roster. Check the pads once all ten report.
+        if mode != plan.mode:
+            plan.pending_pad_check = mode == "mission" and match is not None
+        starting = playing and plan.pending_pad_check
+        if starting:
+            plan.pending_pad_check = False
+        manual = mode == "hold" and (by_hand is None or len(by_hand) == 10)
+        on_pads = (starting or manual) and len(drones) == 10 and all(
+            position[2] < 0.55 and np.linalg.norm(position[:2]-home[:2]) < 0.65
+            for _, position, _, home in drones)
+        if on_pads:
+            plan.recovery_positions = None
         if match is not None:
-            starting = playing and mode != plan.mode
-            manual = mode == "hold" and (by_hand is None or len(by_hand) == 10)
-            on_pads = (starting or manual) and len(drones) == 10 and all(
-                position[2] < 0.55 and np.linalg.norm(position[:2]-home[:2]) < 0.65
-                for _, position, _, home in drones)
             score_reset = (score is not None and match.earlier is not None
                            and np.any(score < match.earlier+match.score))
             if on_pads or score_reset or (starting and match.over):
                 if not match.over:
                     plan.notice = self._remember(match)
                 plan.soccer = None
+            elif not playing and score is not None and not match.over:
+                if mode == "mission":
+                    match.observe_partial_score(score)
+                elif match.play_from is not None:
+                    # The game keeps its practice scoreboard running during HOLD and RETURN.
+                    match.anchor_score(score)
         if playing and plan.soccer is None:
             plan.soccer = soccer.SoccerSet()
         return playing
@@ -397,21 +416,36 @@ class GuidanceBridge:
 
     def _recover_flight(self, plan, first, mode, drones, score):
         """A new bridge cannot tell a continuing mission from an explicit AUTO until the command changes."""
-        if first and self.play == "soccer" and len(drones) == 10 and any(p[2] >= .55 for _, p, _, _ in drones):
-            plan.recovery_positions = {i: p.copy() for i, p, _, _ in drones}
-            if mode == "mission":
-                plan.mode = mode
-                plan.notice = "SDACS restarted. Holding position. Press AUTO for a new set or RETURN to land."
-        if plan.recovery_positions is None or mode != "mission":
+        if self.play != "soccer":
             return None
-        if mode != plan.mode:
-            plan.recovery_positions = None
-            if len(drones) == 10 and any(p[2] >= .55 for _, p, _, _ in drones):
+        # A partial team cannot decide whether to start on the pads or in flight.
+        # Keep an explicit AUTO distinct from an existing mission after a restart.
+        if first:
+            plan.pending_start = "restart"
+        elif mode != plan.mode:
+            finished = plan.soccer is not None and plan.soccer.over
+            if mode == "mission" and (plan.pending_start or plan.recovery_positions is not None or finished):
+                plan.pending_start = "auto"
+            elif plan.pending_start == "auto":
+                plan.pending_start = "restart"
+
+        if plan.pending_start and len(drones) == 10:
+            airborne = any(p[2] >= .55 for _, p, _, _ in drones)
+            if plan.pending_start == "auto":
+                plan.recovery_positions = None
                 plan.soccer = soccer.SoccerSet()
-                plan.soccer.start_airborne(score)
-                plan.notice = "New set started in flight."
-            return None
-        return [self._constrain(plan.recovery_positions[i], p) for i, p, _, _ in drones]
+                if airborne:
+                    plan.soccer.start_airborne(score)
+                    plan.notice = "New set started in flight."
+            elif airborne:
+                plan.recovery_positions = {i: p.copy() for i, p, _, _ in drones}
+                if mode == "mission":
+                    plan.notice = "SDACS restarted. Holding position. Press AUTO for a new set or RETURN to land."
+            plan.pending_start = None
+        if mode == "mission" and plan.recovery_positions is not None:
+            plan.mode = mode
+            return [self._constrain(plan.recovery_positions[i], p) for i, p, _, _ in drones]
+        return None
 
     def _compute(self, mode: str, dt: float, interval: float, drones: list, by_hand=None, score=None,
                  state=None, *, first=False) -> dict:

@@ -15,26 +15,29 @@ public:
         if(!Finite(Position)||!Finite(Target)||!std::isfinite(UpZ))return Action=RecoveryAction::Failed;
         if(Action==RecoveryAction::Grounded||Action==RecoveryAction::Unavailable||Action==RecoveryAction::Failed)return Action;
         Age+=Dt;
+        // A frame spanning the end of a grace period counts only from that boundary.
+        const auto AfterGrace=[this,Dt](double Start){return TimeReached(Age-Dt,Start)?Dt:std::max(0.,Age-Start);};
+        const double Observed=AfterGrace(6.);
         GroundTime=Position.Z<.34&&UpZ<.35?GroundTime+Dt:0;
-        MissingTime=Age>1&&(!Armed||!Autonomous)?MissingTime+Dt:0;
-        TiltTime=Age>6&&UpZ<.2?TiltTime+Dt:0;
-        if(GroundTime>=.4)return Action=RecoveryAction::Grounded;
-        if(MissingTime>=.3)return Action=RecoveryAction::Unavailable;
-        if(TiltTime>=2)return Action=RecoveryAction::Failed;
+        MissingTime=(!Armed||!Autonomous)?MissingTime+AfterGrace(1.):0;
+        TiltTime=UpZ<.2?TiltTime+Observed:0;
+        if(TimeReached(GroundTime,.4))return Action=RecoveryAction::Grounded;
+        if(TimeReached(MissingTime,.3))return Action=RecoveryAction::Unavailable;
+        if(TimeReached(TiltTime,2))return Action=RecoveryAction::Failed;
         if(Action==RecoveryAction::Escape)
         {
             EscapeTime+=Dt;
-            if(EscapeTime>=3||(EscapeTime>=.6&&Distance(Position,EscapeTarget)<.3&&UpZ>.7))
+            if(TimeReached(EscapeTime,3)||(TimeReached(EscapeTime,.6)&&Distance(Position,EscapeTarget)<.3&&UpZ>.7))
             {Action=RecoveryAction::Track;WindowTime=0;Origin=Position;}
             return Action;
         }
         const double Error=Distance(Position,Target);
         ClearTime=Error<.45?ClearTime+Dt:0;
-        if(ClearTime>=1)Consecutive=0;
-        if(Age<6||Error<=.75){WindowTime=0;Origin=Position;return Action;}
+        if(TimeReached(ClearTime,1))Consecutive=0;
+        if(Observed<=0||Error<=.75){WindowTime=0;Origin=Position;return Action;}
         if(WindowTime==0||Distance(Position,Origin)>.22){WindowTime=0;Origin=Position;}
-        WindowTime+=Dt;
-        if(WindowTime<2)return Action;
+        WindowTime+=Observed;
+        if(!TimeReached(WindowTime,2))return Action;
         if(Consecutive>=2)return Action=RecoveryAction::Failed;
         ++Consecutive;++Attempts;EscapeTime=0;WindowTime=0;
         const double Side=Position.Y>.2?-1.:(Position.Y<-.2?1.:(Slot%2==0?1.:-1.));

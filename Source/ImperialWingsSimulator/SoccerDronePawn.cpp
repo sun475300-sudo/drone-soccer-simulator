@@ -676,6 +676,8 @@ void ASoccerDronePawn::SetAutonomousEnabled(bool bEnabled)
         return;
     }
     bAutonomousEnabled = bEnabled;
+    // An already armed pilot can hand off to AUTO without another arming cycle.
+    if (bEnabled) bRadioFlight = false;
     AutonomousThrottle = 0.0f;
     KeyboardThrottle = 0.0f;
     ClearController();
@@ -826,6 +828,8 @@ void ASoccerDronePawn::ResetDrone()
     Body->SetPhysicsAngularVelocityInRadians(FVector::ZeroVector);
     // Reset is the sole teleport operation. All flight motion comes from Chaos forces.
     Body->SetWorldLocationAndRotation(SpawnPosition, SpawnRotation, false, nullptr, ETeleportType::TeleportPhysics);
+    if(auto* Match=Cast<AImperialMatchManager>(UGameplayStatics::GetActorOfClass(GetWorld(),AImperialMatchManager::StaticClass())))
+        Match->NotifyDroneReset(this);
     AutonomousTarget = SpawnPosition;
     Body->WakeAllRigidBodies();
 }

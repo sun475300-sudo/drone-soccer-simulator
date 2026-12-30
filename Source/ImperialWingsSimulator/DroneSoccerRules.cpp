@@ -61,11 +61,13 @@ void MatchRules::SetActive(int id,bool value)
 {
     if(id<0||id>=10)return;
     active[id]=value;
-    if(!value)
-    {
-        // A player can leave and rejoin between two position samples.
-        previousActive[id]=false;transits[id]={};
-    }
+    if(!value)ResetMotion(id);
+}
+void MatchRules::ResetMotion(int id)
+{
+    if(id<0||id>=10)return;
+    // A teleport or roster gap breaks continuity for this aircraft alone.
+    previousActive[id]=false;transits[id]={};
 }
 int MatchRules::Score(int team)const{return ValidTeam(team)?scores[team]:0;}
 bool MatchRules::IsOffside(int team)const{return ValidTeam(team)&&offside[team];}
@@ -100,7 +102,9 @@ void MatchRules::ProcessMotion(int id,int attackingTeam,Vec3 from,Vec3 to,bool b
     const double sign=attackingTeam==0?1.0:-1.0;
     const double goal=sign*RuleProfileFIDA40::GoalX;
     const double a=sign*(from.x-goal),b=sign*(to.x-goal);
-    const double extent=RuleProfileFIDA40::GoalThickness*0.5+RuleProfileFIDA40::BallRadius;
+    // Treat exact contact as outside the passage, even after interpolating a
+    // whistle against the accumulated clock. Use the same boundary on both faces.
+    constexpr double extent=RuleProfileFIDA40::GoalThickness*0.5+RuleProfileFIDA40::BallRadius-Epsilon;
     Transit& transit=transits[id][attackingTeam];
     const bool ownRing=id/5!=attackingTeam;
     if(transit.direction==0)
@@ -156,6 +160,19 @@ bool MatchRules::TeamRetreated(int team,const std::array<Vec3,10>& positions,dou
 void MatchRules::Update(const std::array<Vec3,10>& positions,double dt)
 {Update(positions,dt,NominalGoalFrames());}
 void MatchRules::Update(const std::array<Vec3,10>& positions,double dt,const std::array<GoalFrame,2>& goals)
+{UpdateMotion(positions,dt,goals,1.);}
+double MatchRules::UpdateTimedPractice(const std::array<Vec3,10>& positions,double dt,const std::array<GoalFrame,2>& goals,double elapsed)
+{
+    if(phase!=Phase::Practice||!std::isfinite(dt)||dt<=0||!std::isfinite(elapsed)||elapsed<0)return elapsed;
+    const double limit=RuleProfileFIDA40::SetSeconds;
+    if(elapsed>=limit)return limit;
+    // The samples span the full frame. Clip both the aircraft and moving rings at the same instant.
+    const double fraction=std::min(1.,(limit-elapsed)/dt);
+    UpdateMotion(positions,dt,goals,fraction);
+    if(fraction<1.)ClearTransits();
+    return std::min(limit,elapsed+dt);
+}
+void MatchRules::UpdateMotion(const std::array<Vec3,10>& positions,double dt,const std::array<GoalFrame,2>& goals,double practiceFraction)
 {
     if(!std::isfinite(dt)||dt<=0)return;
     for(const Vec3 p:positions)if(!Finite(p))
@@ -196,7 +213,7 @@ void MatchRules::Update(const std::array<Vec3,10>& positions,double dt,const std
     }
     const bool mayScore=phase==Phase::Practice||phase==Phase::Playing;
     // A frame spanning the end whistle may only score in its playing portion.
-    const double fraction=phase==Phase::Playing?std::min(1.0,remaining/dt):1.0;
+    const double fraction=phase==Phase::Playing?std::min(1.0,remaining/dt):practiceFraction;
     if(havePrevious&&mayScore)
     {
         // Along a straight segment a retreat precedes an outbound goal, but

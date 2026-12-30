@@ -5,7 +5,7 @@ Exit codes: 0 = descriptive deltas available, 2 = comparison blocked,
 1 = invalid/unreadable result. No game, controller, or network access is used.
 """
 import argparse
-from datetime import datetime, timedelta
+from datetime import datetime
 import json
 import math
 from pathlib import Path
@@ -14,6 +14,10 @@ import sys
 
 
 MAX_RESULT_BYTES = 65536  # Same report-size limit as the native result loader.
+MAX_JSON_DEPTH = 64
+UTC_TIMESTAMP = re.compile(
+    r'([0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(?:\.[0-9]+)?)'
+    r'(?:Z|[+-]00(?::?00)?)')
 STOP_REASONS = {
     'manual_stop', 'time_limit', 'reset', 'application_exit', 'mode_changed',
     'defender_grounded', 'defender_unavailable', 'recovery_failed',
@@ -53,12 +57,13 @@ def text_field(row, key, limit=128):
 
 def utc_time(row, key):
     value = text_field(row, key)
-    require('T' in value, key + ' must be a UTC ISO timestamp')
+    # fromisoformat alone can silently round sub-second offsets to UTC.
+    match = UTC_TIMESTAMP.fullmatch(value)
+    require(match, key + ' must be a UTC ISO timestamp')
     try:
-        parsed = datetime.fromisoformat(value.replace('Z', '+00:00'))
+        parsed = datetime.fromisoformat(match.group(1) + '+00:00')
     except ValueError as error:
         raise ValueError(key + ' must be a UTC ISO timestamp') from error
-    require(parsed.utcoffset() == timedelta(0), key + ' must include UTC timezone')
     return value, parsed
 
 
@@ -152,9 +157,20 @@ def compare_results(reference, candidate):
 def unique_object(pairs):
     result = {}
     for key, value in pairs:
+        key.encode('utf-8')  # Reject escaped lone surrogates before formatting a duplicate-key error.
         require(key not in result, 'Duplicate JSON key: ' + key)
         result[key] = value
     return result
+
+
+def validate_json(value, depth=0):
+    """Apply the game's depth and Unicode checks to optional and unknown fields too."""
+    if isinstance(value, str):
+        value.encode('utf-8')
+    elif isinstance(value, (dict, list)):
+        require(depth < MAX_JSON_DEPTH, 'JSON nesting exceeds the safety limit')
+        for child in value.values() if isinstance(value, dict) else value:
+            validate_json(child, depth + 1)
 
 
 def reject_constant(value):
@@ -165,8 +181,10 @@ def read_result(path):
     with Path(path).open('rb') as stream:
         data = stream.read(MAX_RESULT_BYTES + 1)
     require(len(data) <= MAX_RESULT_BYTES, 'Result exceeds 65536 bytes')
-    return json.loads(data.decode('utf-8-sig'), object_pairs_hook=unique_object,
-                      parse_constant=reject_constant)
+    result = json.loads(data.decode('utf-8-sig'), object_pairs_hook=unique_object,
+                        parse_constant=reject_constant)
+    validate_json(result)
+    return result
 
 
 def main(argv=None):

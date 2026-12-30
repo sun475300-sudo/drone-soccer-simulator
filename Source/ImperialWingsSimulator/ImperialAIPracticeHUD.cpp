@@ -11,7 +11,7 @@ void AImperialHUD::ToggleAIPracticePanel()
 {
     auto* M=FindMatch();
     // An AI_Open click can still be queued when the pilot arms. Keep the flight input context intact.
-    if(!bAIPracticePanel&&M&&M->IsAIPracticeActive())
+    if(!bAIPracticePanel&&M)
     {
         const auto* Selected=M->GetSelectedDrone();
         if(Selected&&Selected->IsArmed()&&!Selected->IsAutonomousEnabled())return;
@@ -57,8 +57,17 @@ void AImperialHUD::DrawAIPracticePanel(AImperialMatchManager& M)
     Text(TEXT("Same seed repeats tactical targets. Physics / collisions may differ."),348,531,16,Muted);
     Text(bAIDraftDuel?TEXT("You: blue striker. Red striker attacks; red defenders guard. Not official 5v5."):TEXT("Only red defenders launch automatically. You arm the blue striker manually."),348,576,16,White);
     Text(bAIDraftDuel?TEXT("Most valid goals in 3 minutes wins. Retreat to your own half after scoring."):TEXT("3-minute practice limit. STOP AI lands defenders; your throttle stays manual."),348,605,16,White);
-    Text(TEXT("Settings lock while running. Official match play remains manual."),348,634,16,Muted);
-    Text(M.IsAIPracticeActive()?Fit(M.GetAIStatus(),16,900):TEXT("Ready: all aircraft must be landed and disarmed before START."),348,679,16,Cyan);
+    if(!M.IsAutonomyAllowed())
+    {
+        Text(TEXT("AI practice is unavailable in official matches."),348,634,16,Amber);
+        StatusText(IsReadOnlyView()?TEXT("Close this panel, press 1, then Home to return to practice. This clears the score."):
+            TEXT("Close this panel and press Home to return to practice. This clears the score."),348,662,895,White);
+    }
+    else
+    {
+        Text(TEXT("Settings lock while running. Official match play remains manual."),348,634,16,Muted);
+        Text(M.IsAIPracticeActive()?Fit(M.GetAIStatus(),16,900):TEXT("Ready: all aircraft must be landed and disarmed before START."),348,679,16,Cyan);
+    }
     StatusText(LanguageMessage.IsEmpty()?M.GetNotice():LanguageMessage,348,711,895,Amber);
     if(M.IsAIPracticeActive())Button(TEXT("AI_Stop"),M.IsAILanding()?TEXT("LANDING IN PROGRESS"):TEXT("STOP AI / LAND OPPONENTS"),348,783,550,42,false,true);
     else Button(TEXT("AI_Start"),TEXT("START PRACTICE / RESET PADS & SCORE"),348,783,550,42);
@@ -92,7 +101,8 @@ void AImperialHUD::DrawAIResultPanel(AImperialMatchManager& M)
         Text(A.Id==0?TEXT("BLUE STRIKER"):(A.Id==5?FString(TEXT("RED STRIKER")):FString::Printf(TEXT("RED DEFENDER %d"),A.Id-5)),348,Y,15,White);
         Text(FString::FromInt(A.GuardImpacts),680,Y,15,White);Text(FString::Printf(TEXT("%.1f%%"),A.GuardRemaining),990,Y,15,White);
     }
-    Text(FString::Printf(TEXT("RECOVERY ATTEMPTS   %d"),R.RecoveryAttempts),348,615,16,Cyan);
+    Text(R.RecoveryAttempts==INDEX_NONE?FString(TEXT("RECOVERY ATTEMPTS   NOT RECORDED")):
+        FString::Printf(TEXT("RECOVERY ATTEMPTS   %d"),R.RecoveryAttempts),348,615,16,Cyan);
     if(R.Settings.Duel)Text(R.Outcome(),990,615,17,Amber);
     Text(TEXT("Goals and guard values stop at the stop request. Landing is timed separately."),348,645,14,Muted);
     Text(TEXT("Contacts are per-aircraft registered impacts, not unique collision pairs or scoring attempts."),348,670,14,Muted);

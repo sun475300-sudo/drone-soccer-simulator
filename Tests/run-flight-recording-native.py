@@ -66,6 +66,7 @@ def main():
             partial=path.resolve() in failed
             require((lines[-1]["event"]!="stop") if partial else (lines[-1]["event"]=="stop"),"Failed log falsely claims a normal stop")
             require(all(x["source_sha256"]==expected["source_sha256"] and len(x["aircraft"])==10 for x in lines),"Flight JSON schema or source identity mismatch")
+            require(all(type(x.get("camera_view")) is int and 1<=x["camera_view"]<=6 for x in lines),"Missing or invalid camera view in flight log")
             require(all(not body["armed"] and not body["autonomous"] for x in lines for body in x["aircraft"]),"Recording fixture unexpectedly armed or flew an aircraft")
             report.append(dict(name=path.name,sha256=digest(path),events=[x["event"] for x in lines],incomplete_after_write_failure=partial))
         require((user/"keep.txt").read_bytes()==sentinel,"Unrelated QA sentinel was modified")

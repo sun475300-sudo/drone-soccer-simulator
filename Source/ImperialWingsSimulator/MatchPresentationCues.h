@@ -210,7 +210,8 @@ private:
     void Capture(const Snapshot& Value,std::uint64_t ResetEpoch)
     {
         const bool EnteredPlaying=Value.Phase==drone_soccer::Phase::Playing&&
-            (!Initialized||Previous.Phase!=drone_soccer::Phase::Playing||Value.CurrentSet!=Previous.CurrentSet);
+            (!Initialized||ResetEpoch!=PreviousResetEpoch||Previous.Phase!=drone_soccer::Phase::Playing||
+                Value.CurrentSet!=Previous.CurrentSet);
         Previous=Value;
         PreviousResetEpoch=ResetEpoch;
         Initialized=true;

@@ -80,7 +80,7 @@ void AImperialMatchManager::BeginPlay()
     if((bSmoke||bAngleSmoke||bContactSmoke||bViewSmoke||FParse::Param(FCommandLine::Get(),TEXT("ImperialAIRecoverySmoke"))||FParse::Param(FCommandLine::Get(),TEXT("ImperialAIDuelSmoke"))||FParse::Param(FCommandLine::Get(),TEXT("ImperialAIMotionSmoke"))||FParse::Param(FCommandLine::Get(),TEXT("ImperialAIResultsSmoke"))||FParse::Param(FCommandLine::Get(),TEXT("ImperialAIPracticeSmoke"))||FParse::Param(FCommandLine::Get(),TEXT("ImperialPowerSmoke"))||FParse::Param(FCommandLine::Get(),TEXT("ImperialThrottleSmoke")))&&FParse::Param(FCommandLine::Get(),TEXT("UseFixedTimeStep"))&&FParse::Value(FCommandLine::Get(),TEXT("FPS="),FixtureFPS)&&FixtureFPS>=20&&FixtureFPS<=240)
     {FApp::SetFixedDeltaTime(1./FixtureFPS);FApp::SetUseFixedTimeStep(true);}
     bUseGuidance=!FParse::Param(FCommandLine::Get(),TEXT("ImperialManualOnly"))&&!FParse::Param(FCommandLine::Get(),TEXT("ImperialTimeSmoke"));
-    bDemo=bUseGuidance&&FParse::Param(FCommandLine::Get(),TEXT("ImperialDemo"));
+    bDemoPending=bUseGuidance&&FParse::Param(FCommandLine::Get(),TEXT("ImperialDemo"));
     FParse::Value(FCommandLine::Get(),TEXT("ImperialCapture="),CaptureFile);
     FParse::Value(FCommandLine::Get(),TEXT("ImperialCaptureTime="),CaptureAt);
     FParse::Value(FCommandLine::Get(),TEXT("ImperialResult="),SmokeResultFile);
@@ -122,6 +122,7 @@ void AImperialMatchManager::CancelPendingGuidance()
 }
 void AImperialMatchManager::AdvanceGuidanceCommand()
 {
+    bDemoPending=false;
     GuidanceWindow.NewCommand();CancelPendingGuidance();LastRequestWallTime=0;
 }
 FString AImperialMatchManager::GuidanceMode() const
@@ -133,9 +134,21 @@ ASoccerDronePawn* AImperialMatchManager::GetDrone(int32 Id)const{return Drones.I
 ASoccerDronePawn* AImperialMatchManager::GetSelectedDrone()const{return GetDrone(Selected);}
 void AImperialMatchManager::SelectDrone(int32 Id)
 {
-    if(!Drones.IsValidIndex(Id))return;
-    if(IsAIPracticeActive()&&Id!=0){Log(TEXT("AI practice uses the blue striker. Stop AI or RESET before changing aircraft."));return;}Selected=Id;
-    if(auto* PC=Cast<AImperialPlayerController>(UGameplayStatics::GetPlayerController(this,0))){PC->Possess(Drones[Id]);PC->SetView(CameraView);}
+    if(!Drones.IsValidIndex(Id)||!Drones[Id])return;
+    if(IsAIPracticeActive()&&Id!=0)
+    {
+        Log(IsAILanding()?TEXT("Wait for AI landing to finish before changing aircraft."):
+            TEXT("AI practice uses the blue striker. Stop AI or RESET before changing aircraft."));
+        return;
+    }
+    Selected=Id;
+    if(auto* PC=Cast<AImperialPlayerController>(UGameplayStatics::GetPlayerController(this,0)))
+    {
+        // Repossessing the current pawn flushes held keys and disarms a manual pilot.
+        if(PC->GetPawn()==Drones[Id].Get())return;
+        PC->Possess(Drones[Id]);
+        PC->SetView(CameraView);
+    }
 }
 void AImperialMatchManager::SelectNext(){SelectDrone((Selected+1)%FMath::Max(1,Drones.Num()));}
 FString AImperialMatchManager::GetModeName()const
@@ -164,20 +177,66 @@ void AImperialMatchManager::HoldFleet()
     for(auto& D:Drones)if(D->IsArmed()){D->SetAutonomousEnabled(true);D->SetAutonomousTarget(D->GetActorLocation());}
     Log(TEXT("Fleet holding current positions. Physics and collision remain active."));
 }
+void AImperialMatchManager::HoldAutonomousAircraft()
+{
+    const bool AlreadyHolding=Mode==EImperialMode::Hold;
+    Mode=EImperialMode::Manual;
+    for(auto& D:Drones)
+    {
+        if(!D->IsAutonomousEnabled()||!D->IsArmed())continue;
+        if(!AlreadyHolding)D->SetAutonomousTarget(D->GetActorLocation());
+        Mode=EImperialMode::Hold;
+    }
+}
+void AImperialMatchManager::HandleGuidanceTimeout()
+{
+    bConnected=false;
+    if(Mode==EImperialMode::Mission||Mode==EImperialMode::Returning)
+    {
+        AdvanceGuidanceCommand();
+        HoldAutonomousAircraft();
+    }
+    if(Mode==EImperialMode::Hold)Log(TEXT("SDACS timeout. Local hold; reconnect does not resume mission or return."));
+    else Log(TEXT("SDACS timeout. Local controls remain active."));
+}
 void AImperialMatchManager::ReturnFleet()
 {
     if(IsAIPracticeActive()){StopAIPractice();return;}
     if(!IsAutonomyAllowed()){Log(TEXT("RETURN is a practice aid. Land manually during a match."));return;}
-    if(!bConnected){HoldFleet();Log(TEXT("SDACS offline: return unavailable. Holding locally; request RETURN after reconnect."));return;}
+    if(!bConnected){Log(TEXT("SDACS offline: return unavailable. Request RETURN after reconnect."));return;}
     AdvanceGuidanceCommand();Mode=EImperialMode::Returning;
     for(int32 I=0;I<Drones.Num();++I)if(Drones[I]->IsArmed()){Drones[I]->SetAutonomousEnabled(true);Drones[I]->SetAutonomousTarget(Drones[I]->GetActorLocation());}
     Log(TEXT("Fleet returning to launch pads for a controlled landing."));
 }
+void AImperialMatchManager::UpdateReturnLanding()
+{
+    bool Landed=true,ManualActive=false;
+    for(int32 I=0;I<Drones.Num();++I)
+    {
+        auto& D=Drones[I];
+        if(!D->IsArmed())continue;
+        if(!D->IsAutonomousEnabled()){ManualActive=true;continue;}
+        if(FVector::Dist2D(D->GetActorLocation(),Homes[I])<20&&D->GetActorLocation().Z<28&&D->GetFlightSpeed()<.2)
+            D->SetAutonomousEnabled(false);
+        else Landed=false;
+    }
+    if(!Landed)return;
+    AdvanceGuidanceCommand();Mode=EImperialMode::Manual;
+    if(ManualActive)Log(TEXT("Return complete. Manual aircraft remain under pilot control."));
+    else Log(TEXT("Fleet landing complete. All motors disarmed."));
+}
 void AImperialMatchManager::ManualSelected()
 {
-    if(auto* D=GetSelectedDrone()){AdvanceGuidanceCommand();D->SetAutonomousEnabled(false);D->SetArmed(false);if(!IsAIPracticeActive())Mode=EImperialMode::Manual;Log(TEXT("Selected aircraft disarmed. Current input source retained; low throttle is required to arm."));}
+    auto* D=GetSelectedDrone();if(!D)return;
+    AdvanceGuidanceCommand();D->SetAutonomousEnabled(false);D->SetArmed(false);
+    if(!IsAIPracticeActive())HoldAutonomousAircraft();
+    Log(TEXT("Selected aircraft disarmed. Current input source retained; low throttle is required to arm."));
 }
 void AImperialMatchManager::ToggleArmSelected(){if(const auto* Pilot=Cast<AImperialPlayerController>(UGameplayStatics::GetPlayerController(this,0));Pilot&&Pilot->IsInputResetThisFrame())return;if(auto* D=GetSelectedDrone()){if(D->IsAutonomousEnabled())D->SetAutonomousEnabled(false);else D->SetArmed(!D->IsArmed());}}
+void AImperialMatchManager::NotifyDroneReset(ASoccerDronePawn* Drone)
+{
+    Rules.ResetMotion(Drones.IndexOfByKey(Drone));
+}
 void AImperialMatchManager::ResetMatch()
 {
     FinishAIResult(TEXT("reset"));
@@ -211,26 +270,26 @@ void AImperialMatchManager::ChangeView(int32 View)
 {auto* PC=Cast<AImperialPlayerController>(UGameplayStatics::GetPlayerController(this,0));if(PC&&!PC->CanSetView(View)){Log(TEXT("Disarm manual aircraft before entering an audience/referee view."));return;}CameraView=FMath::Clamp(View,1,6);if(PC)PC->SetView(CameraView);}
 void AImperialMatchManager::Tick(float Dt)
 {
-    Super::Tick(Dt);TickAIPractice(Dt);Elapsed+=Dt;SmoothFPS=FMath::Lerp(SmoothFPS,1.f/FMath::Max(.001f,Dt),.04f);
+    Super::Tick(Dt);Elapsed+=Dt;SmoothFPS=FMath::Lerp(SmoothFPS,1.f/FMath::Max(.001f,Dt),.04f);
+    // Recovery and tactics share the scoring clock up to the whistle. Landing has its own clock.
+    const double PreviousAIAge=AIAge;
+    UpdateScoring(Dt);
+    TickAIPractice(Mode==EImperialMode::AIPractice?static_cast<float>(AIAge-PreviousAIAge):Dt);
     if((bSmoke||bAngleSmoke||bContactSmoke||bViewSmoke)&&Elapsed>.2){SmokeMinDt=FMath::Min(SmokeMinDt,Dt);SmokeMaxDt=FMath::Max(SmokeMaxDt,Dt);}
     for(int32 I=0;I<Drones.Num();++I){TArray<FVector> Sources;TArray<float> Thrusts;for(int32 J=0;J<Drones.Num();++J)if(J!=I&&Drones[J]->IsArmed()){Sources.Add(Drones[J]->GetActorLocation()/100.);Thrusts.Add(Drones[J]->GetTotalThrustNewtons());}Drones[I]->SetWakeSources(Sources,Thrusts);}
     ClosestSeparation=1000;Conflicts=0;
     for(int32 I=0;I<Drones.Num();++I)for(int32 J=I+1;J<Drones.Num();++J){float D=FVector::Distance(Drones[I]->GetActorLocation(),Drones[J]->GetActorLocation())/100.f;ClosestSeparation=FMath::Min(ClosestSeparation,D);if(D<.9f)++Conflicts;}
-    if(Mode==EImperialMode::Returning)
-    {
-        bool Landed=true;
-        for(int32 I=0;I<Drones.Num();++I)if(Drones[I]->IsArmed()){
-            if(FVector::Dist2D(Drones[I]->GetActorLocation(),Homes[I])<20&&Drones[I]->GetActorLocation().Z<28&&Drones[I]->GetFlightSpeed()<.2){Drones[I]->SetAutonomousEnabled(false);Drones[I]->SetArmed(false);}
-            else{Landed=false;}
-        }
-        if(Landed){AdvanceGuidanceCommand();Mode=EImperialMode::Manual;Log(TEXT("Fleet landing complete. All motors disarmed."));}
-    }
+    if(Mode==EImperialMode::Returning)UpdateReturnLanding();
     const double WallNow=FPlatformTime::Seconds();
     if(GuidanceWindow.Expired(WallNow))CancelPendingGuidance();
+    if(bConnected&&WallNow-LastResponse>2)HandleGuidanceTimeout();
     if(bUseGuidance&&!bRequestPending&&!bSmoke&&!bAngleSmoke&&!bContactSmoke&&!bViewSmoke&&(LastRequestWallTime==0||WallNow-LastRequestWallTime>=.1))RequestGuidance();
-    if(bDemo&&!bDemoStarted&&bConnected&&Elapsed>2){bDemoStarted=true;LaunchSwarm();}
-    if(bConnected&&WallNow-LastResponse>2){bConnected=false;if(Mode==EImperialMode::Mission||Mode==EImperialMode::Returning)HoldFleet();Log(TEXT("SDACS timeout. Local hold; reconnect does not resume mission or return."));}
-    UpdateScoring();if(bSmoke&&!bSmokeDone)SmokeTick();
+    if(bDemoPending)
+    {
+        for(const auto& D:Drones)if(D->IsArmed()){bDemoPending=false;break;}
+        if(bDemoPending&&bConnected&&Elapsed>2){bDemoPending=false;LaunchSwarm();}
+    }
+    if(bSmoke&&!bSmokeDone)SmokeTick();
     if(bAngleSmoke&&!bSmokeDone)AngleSmokeTick();
     if(bContactSmoke&&!bSmokeDone)ContactSmokeTick(Dt);
     if(bViewSmoke&&!bSmokeDone)ViewSmokeTick(Dt);
@@ -292,7 +351,7 @@ void AImperialMatchManager::OnGuidance(FHttpRequestPtr Request,FHttpResponsePtr 
     FString Announcement;if(O->TryGetStringField(TEXT("notice"),Announcement))Log(Announcement);
     if(IsAutonomyAllowed()&&(Mode==EImperialMode::Mission||Mode==EImperialMode::Returning))for(int32 I=0;I<Drones.Num();++I)if(Drones[I]->IsAutonomousEnabled())Drones[I]->SetAutonomousTarget(Goals[I]);
 }
-void AImperialMatchManager::UpdateScoring()
+void AImperialMatchManager::UpdateScoring(float Dt)
 {
     if(bAIScoringClosed)return;
     std::array<drone_soccer::Vec3,10> Poses;
@@ -303,12 +362,22 @@ void AImperialMatchManager::UpdateScoring()
     if(auto* Arena=Cast<APrototypeArenaBuilder>(UGameplayStatics::GetActorOfClass(GetWorld(),APrototypeArenaBuilder::StaticClass())))
         for(int32 I=0;I<2;++I)if(const auto* Goal=Arena->GetGoal(I))
         {const FVector C=Goal->GetCentre()/100.;const FQuat Q=Goal->GetRingRotation();const FVector N=Q.GetAxisX(),S=Q.GetAxisY(),U=Q.GetAxisZ();Frames[I].center={C.X,C.Y,C.Z};Frames[I].normal={N.X,N.Y,N.Z};Frames[I].side={S.X,S.Y,S.Z};Frames[I].up={U.X,U.Y,U.Z};}
-    Rules.Update(Poses,GetWorld()->GetDeltaSeconds(),Frames);
+    if(Mode==EImperialMode::AIPractice&&IsAutonomyAllowed())
+        AIAge=Rules.UpdateTimedPractice(Poses,Dt,Frames,AIAge);
+    else Rules.Update(Poses,GetWorld()->GetDeltaSeconds(),Frames);
     if(Rules.Score(0)+Rules.Score(1)>Before)Log(FString::Printf(TEXT("GOAL! Blue %d : %d Red. Scoring team must all retreat."),Rules.Score(0),Rules.Score(1)));
     if(Rules.Penalties(0)+Rules.Penalties(1)>PriorPenalties)
         Log(FString::Printf(TEXT("PENALTIES / BLUE %d / RED %d"),Rules.Penalties(0),Rules.Penalties(1)));
-    if(auto* Arena=Cast<APrototypeArenaBuilder>(UGameplayStatics::GetActorOfClass(GetWorld(),APrototypeArenaBuilder::StaticClass()))){Arena->SetGoalSignal(1,Rules.IsOffside(0));Arena->SetGoalSignal(0,Rules.IsOffside(1));}
+    UpdateGoalSignals();
     HandleMatchPhaseTransition(Phase);
+}
+void AImperialMatchManager::UpdateGoalSignals()
+{
+    if(auto* Arena=Cast<APrototypeArenaBuilder>(UGameplayStatics::GetActorOfClass(GetWorld(),APrototypeArenaBuilder::StaticClass())))
+    {
+        Arena->SetGoalSignal(1,IsOffside(0));
+        Arena->SetGoalSignal(0,IsOffside(1));
+    }
 }
 void AImperialMatchManager::HandleMatchPhaseTransition(drone_soccer::Phase Previous)
 {
@@ -318,6 +387,35 @@ void AImperialMatchManager::HandleMatchPhaseTransition(drone_soccer::Phase Previ
     // A disarmed aircraft cannot re-arm in the maintenance/finished phase.
     for(auto& D:Drones)if(D->IsAutonomousEnabled())D->SetAutonomousEnabled(false);
     Log(TEXT("Set ended. Manual landing control retained; new ARM and autonomous aids are locked."));
+}
+bool AImperialMatchManager::VerifyManualTakeover()
+{
+    // Synchronous API checks after the swarm has landed, before the match reset.
+    auto* Pilot=GetSelectedDrone();
+    auto* Other=GetDrone((Selected+1)%Drones.Num());
+    if(!Pilot||!Other||!Pilot->SetArmed(true))return false;
+    const TGuardValue<bool> RestoreConnection(bConnected,true);
+    Other->SetAutonomousEnabled(true);
+    const FVector Position=Other->GetActorLocation();
+    const FVector Destination=Position+FVector(0,0,80);
+    Other->SetAutonomousTarget(Destination);
+    const auto Before=GuidanceWindow.Command();
+    Mode=EImperialMode::Returning;
+    HandleGuidanceTimeout();
+    const auto Held=[&](){return Mode==EImperialMode::Hold&&Other->IsArmed()&&Other->IsAutonomousEnabled()&&Other->GetAutonomousTarget().Equals(Position);};
+    bool Safe=Held()&&GuidanceWindow.Command()!=Before&&Pilot->IsArmed()&&!Pilot->IsAutonomousEnabled();
+    ReturnFleet();
+    Safe&=Held()&&Pilot->IsArmed()&&!Pilot->IsAutonomousEnabled();
+    Mode=EImperialMode::Mission;Other->SetAutonomousTarget(Destination);
+    ManualSelected();
+    Safe&=Held()&&!Pilot->IsArmed()&&!Pilot->IsAutonomousEnabled();
+    Other->SetAutonomousEnabled(false);
+    Mode=EImperialMode::Returning;
+    Safe&=Pilot->SetArmed(true);
+    UpdateReturnLanding();
+    Safe&=Mode==EImperialMode::Manual&&Pilot->IsArmed()&&!Pilot->IsAutonomousEnabled();
+    Pilot->SetArmed(false);
+    return Safe;
 }
 bool AImperialMatchManager::VerifyMatchAutonomyGates()
 {
@@ -400,6 +498,7 @@ bool AImperialMatchManager::RecordFlightSample(const FString& Event)
     auto Root=MakeShared<FJsonObject>();Root->SetStringField(TEXT("event"),Event);
     Root->SetStringField(TEXT("utc"),FDateTime::UtcNow().ToIso8601());Root->SetNumberField(TEXT("wall_s"),FPlatformTime::Seconds());
     Root->SetNumberField(TEXT("game_s"),Elapsed);Root->SetNumberField(TEXT("selected"),Selected);
+    Root->SetNumberField(TEXT("camera_view"),CameraView);
     Root->SetStringField(TEXT("source_sha256"),ImperialBuildInfo::SourceHash());
     Root->SetObjectField(TEXT("timing"),SimulationTime.Json());
     Root->SetNumberField(TEXT("set_number"),Rules.CurrentSet());
@@ -591,12 +690,14 @@ void AImperialMatchManager::SwarmSmokeTick()
     bool Landed=SmokePhase==6&&Drones.Num()==10;
     for(int32 I=0;I<Drones.Num();++I)Landed&=!Drones[I]->IsArmed()&&FVector::Dist2D(Drones[I]->GetActorLocation(),Homes[I])<45&&Drones[I]->GetAltitudeMeters()<.3&&Drones[I]->GetFlightSpeed()<.15;
     const float Separation=SwarmMinSeparation,Drift=SwarmHoldDrift,PeakTilt=SwarmMaxTilt,PeakAltitude=SwarmMaxAltitude;
+    const bool ManualTakeover=Landed&&VerifyManualTakeover();
     // Match mode must reject auto-launch and keep all ten motors stopped.
     bool ManualMatchGate=VerifyMatchAutonomyGates();
     for(auto& D:Drones)ManualMatchGate&=!D->IsArmed()&&!D->IsAutonomousEnabled();
-    const bool Valid=Landed&&bSwarmAirborne&&bSwarmFinite&&bSwarmTimeoutHeld&&bSwarmReconnectHeld&&ManualMatchGate&&Separation>.9&&Drift<100&&PeakTilt<70;
+    const bool Valid=Landed&&bSwarmAirborne&&bSwarmFinite&&bSwarmTimeoutHeld&&bSwarmReconnectHeld&&ManualTakeover&&ManualMatchGate&&Separation>.9&&Drift<100&&PeakTilt<70;
     auto Result=MakeShared<FJsonObject>();Result->SetBoolField(TEXT("ok"),Valid);Result->SetStringField(TEXT("fixture"),TEXT("real-time ten Chaos aircraft using actual upstream APF HTTP; bounded server intentionally returns 503 during return; no USB or flight position corrections"));
     Result->SetStringField(TEXT("source_commit"),SourceCommit);Result->SetBoolField(TEXT("ten_airborne"),bSwarmAirborne);Result->SetBoolField(TEXT("ten_landed_disarmed"),Landed);
+    Result->SetBoolField(TEXT("manual_takeover_api"),ManualTakeover);
     Result->SetBoolField(TEXT("finite_inside_court"),bSwarmFinite);Result->SetBoolField(TEXT("timeout_local_hold"),bSwarmTimeoutHeld);Result->SetBoolField(TEXT("reconnect_does_not_resume"),bSwarmReconnectHeld);Result->SetBoolField(TEXT("manual_match_auto_rejected"),ManualMatchGate);
     Result->SetNumberField(TEXT("minimum_separation_m"),Separation);Result->SetNumberField(TEXT("hold_max_drift_cm"),Drift);Result->SetNumberField(TEXT("armed_peak_tilt_deg"),PeakTilt);Result->SetNumberField(TEXT("peak_altitude_cm"),PeakAltitude);Result->SetArrayField(TEXT("checkpoints"),SwarmCheckpoints);
     FString Text;FJsonSerializer::Serialize(Result,TJsonWriterFactory<>::Create(&Text));AttachVerificationIdentity(Text);

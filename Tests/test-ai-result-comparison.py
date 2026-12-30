@@ -237,6 +237,15 @@ class ComparisonTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.compare(candidate=new)
 
+    def test_only_native_utc_offsets_are_accepted(self):
+        for suffix in ('Z', '+00:00', '-00:00', '+0000', '-0000', '+00', '-00'):
+            with self.subTest(suffix=suffix):
+                candidate = dict(fixture(2), ended_utc='2026-01-01T00:03:10.000' + suffix)
+                self.assertTrue(self.compare(candidate=candidate)['eligible_for_deltas'])
+        for suffix in ('+00:00:00.500', '-00:00:00.100', '+00:00:00.500+00'):
+            with self.subTest(suffix=suffix), self.assertRaises(ValueError):
+                self.compare(candidate=dict(fixture(2), ended_utc='2026-01-01T00:03:10' + suffix))
+
     def test_duplicate_missing_extra_and_wrong_roster_are_rejected(self):
         for change in ('duplicate', 'missing_player', 'missing_opponent', 'extra', 'wrong_team'):
             with self.subTest(change=change):
@@ -422,6 +431,23 @@ class CommandLineTests(unittest.TestCase):
         candidate = fixture(2)
         candidate['build_version'] = '\ud800'
         self.candidate.write_bytes(json.dumps(candidate).encode('utf-8'))
+        self.assert_invalid_cli()
+
+    def test_invalid_unicode_in_extra_data_is_a_clean_input_error(self):
+        for extra in (['\udfff'], {'\ud800': 1}):
+            with self.subTest(extra=extra):
+                self.candidate.write_bytes(json.dumps(dict(fixture(2), extra=extra)).encode('utf-8'))
+                self.assert_invalid_cli()
+        self.candidate.write_bytes(br'{"\ud800":1,"\ud800":2}')
+        self.assert_invalid_cli()
+
+    def test_json_nesting_limit_includes_the_report_itself(self):
+        extra = '🚁'
+        for _ in range(63):
+            extra = [extra]
+        self.candidate.write_bytes(json.dumps(dict(fixture(2), extra=extra)).encode('utf-8'))
+        self.assertEqual(self.run_cli().returncode, 0)
+        self.candidate.write_bytes(json.dumps(dict(fixture(2), extra=[extra])).encode('utf-8'))
         self.assert_invalid_cli()
 
 
