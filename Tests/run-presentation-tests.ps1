@@ -10,7 +10,7 @@ if($Packaged){
     $exe=Join-Path $PackageRoot 'ImperialWingsSimulator\Binaries\Win64\ImperialWingsSimulator.exe'
     if(-not(Test-Path -LiteralPath $exe)){$exe=$exe.Replace('ImperialWingsSimulator.exe','ImperialWingsSimulator-Win64-Shipping.exe')}
 }
-foreach($quality in @('Balanced','High','Cinematic')){
+foreach($quality in @('Low','Balanced','High','Cinematic')){
     $resultFile=Join-Path $outputRoot ($quality+'.json')
     $logFile=Join-Path $outputRoot ($quality+'.log')
     $arguments=@((Join-Path $projectRoot 'ImperialWingsSimulator.uproject'),'-game','-nullrhi','-nosound','-unattended','-nosplash','-ImperialEffectsSmoke',"-ImperialVisualQuality=$quality","-ImperialEffectsResult=$resultFile","-abslog=$logFile")

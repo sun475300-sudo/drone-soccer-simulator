@@ -85,3 +85,16 @@ process result; they cannot pass using an older JSON file.
 
 Quality tuning follows the distinction between Lumen quality and GPU cost in
 [Epic's performance guide](https://dev.epicgames.com/documentation/en-us/unreal-engine/lumen-performance-guide-for-unreal-engine).
+
+## Preset names (2026-12-31 visual-quality branch)
+
+- `Low` is the new weakest preset (70% internal resolution, Lumen quality 0.5, dust pool 64).
+- `Medium` is the former `Balanced` values (83%, Lumen 1, pool 96); either name still loads
+  from `Config/VisualQuality.txt` and from `-ImperialVisualQuality=`.
+- `High` (default) and `Cinematic` are unchanged.
+- The GRAPHICS panel shows LOW / MEDIUM / HIGH / CINEMA; Korean labels were added.
+- The arena gained a rear-wall LED ribbon board, side-wall team accent stripes and four
+  corner light pylons (instanced, non-colliding, no new light components). Light colour and
+  court/wall value contrast were tuned slightly. Guard paint got slightly brighter.
+- Still not measured here: no Unreal build, no GPU render, no FPS/frame-time capture on this
+  branch (the Linux workspace has no UE5 toolchain or GPU).

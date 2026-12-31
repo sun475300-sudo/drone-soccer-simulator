@@ -408,9 +408,10 @@ void AImperialHUD::DrawHUD()
     {
         Panel(24,564,260,152);Text(TEXT("GRAPHICS"),42,581,12,White);
         const FString Quality=Visuals->GetQualityName();
-        Button(TEXT("VisualBalanced"),TEXT("BALANCED"),37,610,84,32,Quality==TEXT("Balanced"));
-        Button(TEXT("VisualHigh"),TEXT("HIGH"),129,610,62,32,Quality==TEXT("High"));
-        Button(TEXT("VisualCinematic"),TEXT("CINEMA"),199,610,73,32,Quality==TEXT("Cinematic"));
+        Button(TEXT("VisualLow"),TEXT("LOW"),37,610,52,32,Quality==TEXT("Low"));
+        Button(TEXT("VisualBalanced"),TEXT("MEDIUM"),93,610,66,32,Quality==TEXT("Medium"));
+        Button(TEXT("VisualHigh"),TEXT("HIGH"),163,610,44,32,Quality==TEXT("High"));
+        Button(TEXT("VisualCinematic"),TEXT("CINEMA"),211,610,61,32,Quality==TEXT("Cinematic"));
         if(!IsReadOnlyView())Text(TEXT("F8 CONNECT SAVED RADIO"),42,657,9,Muted);
         Button(TEXT("FlightRecord"),M->IsRecordingFlight()?TEXT("F6 STOP RECORDING"):TEXT("F6 RECORD FLIGHT"),37,680,235,25,M->IsRecordingFlight(),M->HasFlightRecordingFailure());
     }
@@ -1061,7 +1062,8 @@ void AImperialHUD::NotifyHitBoxClick(FName BoxName)
         if(!M->IsAIPracticeActive())M->SelectDrone(FCString::Atoi(*N.RightChop(6)));
     }
     else if(N==TEXT("FlightRecord"))M->ToggleFlightRecording();
-    else if(N==TEXT("VisualBalanced")){if(auto* V=GetPresentation())V->SetVisualQuality(TEXT("Balanced"));}
+    else if(N==TEXT("VisualLow")){if(auto* V=GetPresentation())V->SetVisualQuality(TEXT("Low"));}
+    else if(N==TEXT("VisualBalanced")){if(auto* V=GetPresentation())V->SetVisualQuality(TEXT("Medium"));}
     else if(N==TEXT("VisualHigh")){if(auto* V=GetPresentation())V->SetVisualQuality(TEXT("High"));}
     else if(N==TEXT("VisualCinematic")){if(auto* V=GetPresentation())V->SetVisualQuality(TEXT("Cinematic"));}
     else if(N==TEXT("Auto"))M->LaunchSwarm();else if(N==TEXT("Hold"))M->HoldFleet();

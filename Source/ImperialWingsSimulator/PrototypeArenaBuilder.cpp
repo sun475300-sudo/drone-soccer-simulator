@@ -139,8 +139,9 @@ void APrototypeArenaBuilder::AddLight(const FString& Name, const FVector& Positi
     Light->SetRelativeLocation(PositionCm); Light->SetIntensityUnits(ELightUnits::Lumens);
     Light->SetRelativeRotation(FRotator(-90,0,0));
     Light->SetSourceWidth(120);Light->SetSourceHeight(45);
-    Light->SetIntensity(22000); Light->SetAttenuationRadius(2500);
-    Light->SetLightColor(FLinearColor(1.f, .94f, .86f)); Light->SetCastShadows(true); Light->RegisterComponent();
+    Light->SetIntensity(24500); Light->SetAttenuationRadius(2500);
+    // Neutral-cool key (5000-5600K feel) separates the white cage from the dark frame on camera.
+    Light->SetLightColor(FLinearColor(1.f, .965f, .915f)); Light->SetCastShadows(true); Light->RegisterComponent();
 }
 
 void APrototypeArenaBuilder::BeginPlay()
@@ -166,12 +167,14 @@ void APrototypeArenaBuilder::BeginPlay()
     GoalFrameMaterial=Material(FLinearColor(.55f,.60f,.63f),0,MetalMaterial);
     BlueMaterial = Material(FLinearColor(.025f, .25f, .80f),.7f);
     RedMaterial = Material(FLinearColor(.80f, .035f, .025f),.7f);
-    auto* Floor = Material(FLinearColor(.065f, .09f, .11f),0,CourtMaterial);
-    auto* Hall = Material(FLinearColor(.22f, .235f, .24f),0,ConcreteMaterial);
-    auto* Wall = Material(FLinearColor(.42f, .435f, .44f),0,ConcreteMaterial);
-    auto* BlueHalf = Material(FLinearColor(.065f, .11f, .19f),0,CourtMaterial);
-    auto* RedHalf = Material(FLinearColor(.19f, .075f, .065f),0,CourtMaterial);
-    auto* Marking = Material(FLinearColor(.65f, .68f, .66f),0,CourtMaterial);
+    // Court is the darkest large surface; walls are mid-tone and the brand wall is a lighter accent,
+    // so the court boundary reads from every camera. Values only — geometry and physics stay identical.
+    auto* Floor = Material(FLinearColor(.058f, .080f, .105f),0,CourtMaterial);
+    auto* Hall = Material(FLinearColor(.185f, .200f, .215f),0,ConcreteMaterial);
+    auto* Wall = Material(FLinearColor(.365f, .385f, .400f),0,ConcreteMaterial);
+    auto* BlueHalf = Material(FLinearColor(.050f, .105f, .215f),0,CourtMaterial);
+    auto* RedHalf = Material(FLinearColor(.215f, .070f, .052f),0,CourtMaterial);
+    auto* Marking = Material(FLinearColor(.74f, .77f, .745f),0,CourtMaterial);
     auto* Light = Material(FLinearColor(.95f, .90f, .80f),1.2f);
     auto* MeshNet = Material(FLinearColor(.055f, .065f, .07f, .58f));
     auto* NearNet = Material(FLinearColor(.055f, .065f, .07f, .32f));
@@ -294,6 +297,36 @@ void APrototypeArenaBuilder::BeginPlay()
     {
         Piece(TEXT("SidePillar"), CubeMesh, StructureMaterial, FVector(X, 1000, 400), FVector(50, 70, 800));
         Piece(TEXT("PillarTeamPlate"),CubeMesh,X<0?BlueHalf:RedHalf,FVector(X,960,260),FVector(36,4,160));
+    }
+    // Sports-venue dressing: a low LED ribbon board strip facing the court on the rear wall,
+    // team-colour accent strips on both side walls and four corner light pylons. Pure visuals:
+    // no collision, no lights added, drawn as instanced boxes exactly like the existing boards.
+    {
+        auto* RibbonBase = Material(FLinearColor(.03f, .04f, .055f), 0, RubberMaterial);
+        auto* RibbonBlue = Material(FLinearColor(.04f, .26f, .85f), 1.6f);
+        auto* RibbonRed = Material(FLinearColor(.85f, .05f, .04f), 1.6f);
+        auto* RibbonWhite = Material(FLinearColor(.85f, .90f, .95f), 1.4f);
+        // Rear wall ribbon board (two team halves with a white centre block).
+        Piece(TEXT("RibbonBoardBacking"), CubeMesh, RibbonBase, FVector(0, 1428, 306), FVector(1560, 10, 54));
+        Piece(TEXT("RibbonBoardBlue"), CubeMesh, RibbonBlue, FVector(-420, 1422, 306), FVector(680, 3, 30));
+        Piece(TEXT("RibbonBoardRed"), CubeMesh, RibbonRed, FVector(420, 1422, 306), FVector(680, 3, 30));
+        for (int32 I = 0; I < 5; ++I)
+            Piece(TEXT("RibbonBoardMark"), CubeMesh, RibbonWhite, FVector(-120.f + I * 60.f, 1420, 306), FVector(26, 3, 22));
+        // Side wall accent stripes above the bleachers.
+        for (float Y : {-740.f, 760.f})
+        {
+            const float Side = Y < 0 ? -1.f : 1.f;
+            Piece(TEXT("WallAccentBlue"), CubeMesh, RibbonBlue, FVector(-420, Y - Side * 8, 520), FVector(620, 4, 14));
+            Piece(TEXT("WallAccentRed"), CubeMesh, RibbonRed, FVector(420, Y - Side * 8, 520), FVector(620, 4, 14));
+        }
+        // Corner light pylons (structure + emissive top lens; no extra light components).
+        for (float X : {-2050.f, 2050.f}) for (float Y : {-1250.f, 1150.f})
+        {
+            Piece(TEXT("DecorPylonBase"), CylinderMesh, StructureMaterial, FVector(X, Y, 40), FVector(46, 46, 80));
+            Piece(TEXT("DecorPylonMast"), CylinderMesh, StructureMaterial, FVector(X, Y, 560), FVector(22, 22, 1040));
+            Piece(TEXT("DecorPylonHead"), CubeMesh, StructureMaterial, FVector(X, Y, 1100), FVector(180, 64, 46));
+            Piece(TEXT("DecorPylonLens"), CubeMesh, RibbonWhite, FVector(X, Y, 1074), FVector(152, 46, 4));
+        }
     }
     if (bCreateLights)
     {

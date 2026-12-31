@@ -22,7 +22,7 @@ jobs:
       - name: Native cores and Python tools
         run: |
           bash Tests/run-native-core-tests.sh
-          for name in ai-result-comparison cage-geometry flight-session windows-scripts; do python Tests/test-$name.py; done
+          for name in ai-result-comparison cage-geometry flight-session windows-scripts visual-preset-contract; do python Tests/test-$name.py; done
       - name: SDACS guidance bridge
         env:
           SDACS_REPO: ${{ github.workspace }}/Saved/swarm-drone-atc
