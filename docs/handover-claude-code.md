@@ -6,7 +6,7 @@
 
 - `main`에 모든 브랜치를 합쳤다. PR 1~4, 6, 7은 병합 완료, 5는 내용이 없어 닫혔다.
 - `자율 훈련`(Enter)은 이제 SDACS 드론축구 세트를 시작한다. 예전 순찰은 `--play patrol`로 남아 있다.
-- 공개판 v0.7.15-dev-safety3에는 드론축구가 없다. 게임의 `Guidance` 폴더를 커밋 `8a10432`에서 만든 [`Guidance-Windows`](https://github.com/sun475300-sudo/drone-soccer-simulator/actions/runs/51546982163)로 바꾸면 쓸 수 있다. 받으려면 GitHub 로그인이 필요하고 2027-01-23에 지워진다.
+- 공개판 v0.7.15-dev-safety3에는 드론축구가 없다. 게임의 `Guidance` 폴더를 커밋 `8a10432`에서 만든 [`Guidance-Windows.zip`](https://github.com/sun475300-sudo/drone-soccer-simulator/releases/download/v0.7.15-dev-safety3/Guidance-Windows.zip)로 바꾸면 쓸 수 있다.
 - 개발 PC에만 있는 0.7.22(`02037bf`)와 그 위의 0.7.23(`bbce7dd`)은 `main`에 없다. 2026-12-25에 PC의 로컬 브랜치 `codex/korean-radio-12150ce-20261028`에 모두 커밋했고 GitHub에는 올리지 않았다.
 - PC의 다른 작업 폴더 6곳에도 커밋하지 않은 변경이 있다. 그중 80여 개 파일은 같은 내용이 GitHub에 없다. 특히 R7 폴더의 네트워크 연습(`ImperialNetworkPractice`), 조종사 설정(`ImperialPilotPreferences`), 사진 기반 기체 모델(`AirframePhotoReference`)은 커밋된 적이 없으므로 폴더를 지우기 전에 보존한다.
 - `main`에 여러 Claude 세션이 올리고 있다. 작업 전에 `git fetch`로 새 커밋을 확인하고, 한 번에 한 세션만 올린다.
@@ -35,7 +35,7 @@
    gh release edit v0.7.15-dev-safety3 --notes-file 릴리스_설명.md
    ```
 
-   그 사이 릴리스 설명이 바뀌었으면 완성본에 먼저 반영한다. 끝나면 README 두 개의 `Guidance-Windows` 주소를 릴리스 주소로 바꾼다.
+   그 사이 릴리스 설명이 바뀌었으면 완성본에 먼저 반영한다. README 두 개의 `Guidance-Windows` 주소는 릴리스 주소로 바꿨다.
 2. **PC의 0.7.22를 `main`에 합치기(사용자 확인 필요).** PC의 커밋 기록에 게임 코드 공개를 보류한다고 적혀 있으므로 먼저 확인받는다. 검증 기록이 있는 0.7.22(`02037bf`)만 합치고, 첫 실행에 실패한 뒤 다시 시험하지 않은 0.7.23은 PC 브랜치에 둔다. `main`의 `0dc30c3`과는 29개 파일이 충돌한다. 첫 비행 안내, 탑건, 중력, LOS 화면, 경기 연출을 양쪽에서 따로 만들었으므로 기능마다 어느 쪽을 남길지 정한 뒤 합친다. [AGENTS.md](../AGENTS.md)가 제외하라고 한 파일(실행 파일, 보고서, 보정 기록, 비밀번호)은 넣지 않는다. 위 표의 수정이 빠지지 않았는지 확인하고 버전 번호와 소스 지문을 새로 기록한다.
 3. **Unreal 빌드와 확인.** `Scripts\Build.ps1 -Package` 뒤 위 표의 항목을 화면에서 본다.
 4. **사람과 붙어 보기.** 키보드로 넘겨받아 62초로 줄인 세트를 마치고 상대 단계가 바뀌는 것까지 [확인했다](verification.md#sdacs-soccer-20261224). 실제 조종기로 3분 세트를 여러 번 하면서 본다.
