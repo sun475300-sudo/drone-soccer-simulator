@@ -97,7 +97,7 @@ AI 설정의 **저장 기록 비교**에서 기록 두 개를 골라 비교할 �
 
 공개판 v0.7.15-dev-safety3에는 이 기능이 들어 있지 않습니다. 게임 본체는 그대로 두고 안내 프로그램만 바꾸면 쓸 수 있습니다.
 
-1. GitHub에 로그인하고 [시험 빌드](https://github.com/sun475300-sudo/drone-soccer-simulator/actions/runs/51546982163) 아래쪽 Artifacts에서 `Guidance-Windows`를 받습니다. 2027-01-23까지 받을 수 있습니다.
+1. [릴리스의 Guidance-Windows.zip](https://github.com/sun475300-sudo/drone-soccer-simulator/releases/download/v0.7.15-dev-safety3/Guidance-Windows.zip)을 받습니다.
 2. 게임을 끄고 게임 폴더의 `Guidance` 폴더 이름을 `Guidance_원래`로 바꾼 뒤, 받은 파일 안의 `Guidance` 폴더를 넣습니다.
 3. 설치 EXE로 설치했다면 업데이트하거나 제거하기 전에 원래 폴더로 되돌립니다.
 
