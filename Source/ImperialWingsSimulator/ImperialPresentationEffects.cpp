@@ -50,17 +50,24 @@ AImperialPresentationEffects::AImperialPresentationEffects()
 
 void AImperialPresentationEffects::ApplyQuality()
 {
-    const bool bBalanced = QualityName.Equals(TEXT("Balanced"), ESearchCase::IgnoreCase);
+    // Four user-facing presets. Old names stay valid: Balanced == Medium, and High (default)
+    // / Cinematic keep their previous values so existing saved profiles and command lines
+    // behave as before. Low is for weak GPUs: smaller internal resolution and Lumen, same
+    // gameplay rules, same camera and same aircraft behaviours.
+    const bool bLow = QualityName.Equals(TEXT("Low"), ESearchCase::IgnoreCase);
+    const bool bBalanced = QualityName.Equals(TEXT("Balanced"), ESearchCase::IgnoreCase)
+        || QualityName.Equals(TEXT("Medium"), ESearchCase::IgnoreCase);
     const bool bCinematic = QualityName.Equals(TEXT("Cinematic"), ESearchCase::IgnoreCase);
-    QualityName = bBalanced ? TEXT("Balanced") : bCinematic ? TEXT("Cinematic") : TEXT("High");
-    Capacity = bBalanced ? 96 : bCinematic ? 256 : 192;
+    QualityName = bLow ? TEXT("Low") : bBalanced ? TEXT("Medium")
+        : bCinematic ? TEXT("Cinematic") : TEXT("High");
+    Capacity = bLow ? 64 : bBalanced ? 96 : bCinematic ? 256 : 192;
     auto Set = [](const TCHAR* Name, float Value)
     {
         if (auto* Variable = IConsoleManager::Get().FindConsoleVariable(Name))
             Variable->Set(Value, ECVF_SetByGameSetting);
     };
     // Native-resolution High by default. No forced window-size or saved settings changes.
-    Set(TEXT("r.ScreenPercentage"), bBalanced ? 83.f : 100.f);
+    Set(TEXT("r.ScreenPercentage"), bLow ? 70.f : bBalanced ? 83.f : 100.f);
     Set(TEXT("r.MaxAnisotropy"), 16);
     Set(TEXT("r.Tonemapper.Sharpen"), .25f);
     auto& P = Grade->Settings;
@@ -72,11 +79,11 @@ void AImperialPresentationEffects::ApplyQuality()
     P.bOverride_ColorContrast = true; P.ColorContrast = FVector4(1.025f, 1.025f, 1.025f, 1);
     P.bOverride_ColorSaturation = true; P.ColorSaturation = FVector4(.98f, .98f, .98f, 1);
     P.bOverride_LumenSceneLightingQuality = true;
-    P.LumenSceneLightingQuality = bBalanced ? 1.f : bCinematic ? 2.f : 1.5f;
+    P.LumenSceneLightingQuality = bLow ? .5f : bBalanced ? 1.f : bCinematic ? 2.f : 1.5f;
     P.bOverride_LumenFinalGatherQuality = true;
-    P.LumenFinalGatherQuality = bBalanced ? 1.f : bCinematic ? 2.f : 1.5f;
+    P.LumenFinalGatherQuality = bLow ? .5f : bBalanced ? 1.f : bCinematic ? 2.f : 1.5f;
     P.bOverride_LumenReflectionQuality = true;
-    P.LumenReflectionQuality = bBalanced ? 1.f : bCinematic ? 2.f : 1.5f;
+    P.LumenReflectionQuality = bLow ? .5f : bBalanced ? 1.f : bCinematic ? 2.f : 1.5f;
 
     // Broad, restrained fill improves cage/frame separation without point-light glare.
     if(FillLights.IsEmpty())for (int32 Side : {-1, 1})
@@ -102,7 +109,7 @@ void AImperialPresentationEffects::ApplyQuality()
 }
 bool AImperialPresentationEffects::SetVisualQuality(const FString& Name,bool bSave)
 {
-    if(!Name.Equals(TEXT("Balanced"),ESearchCase::IgnoreCase)&&!Name.Equals(TEXT("High"),ESearchCase::IgnoreCase)&&!Name.Equals(TEXT("Cinematic"),ESearchCase::IgnoreCase))return false;
+    if(!Name.Equals(TEXT("Low"),ESearchCase::IgnoreCase)&&!Name.Equals(TEXT("Balanced"),ESearchCase::IgnoreCase)&&!Name.Equals(TEXT("Medium"),ESearchCase::IgnoreCase)&&!Name.Equals(TEXT("High"),ESearchCase::IgnoreCase)&&!Name.Equals(TEXT("Cinematic"),ESearchCase::IgnoreCase))return false;
     QualityName=Name;ApplyQuality();
     if(Dust->GetInstanceCount()!=Capacity)
     {
@@ -330,7 +337,7 @@ void AImperialPresentationEffects::Tick(float Dt)
                         bQualityOk &= GuardChips->GetInstanceTransform(I, Actual, false);
                         Before.Add(Actual);
                     }
-                    for (const TCHAR* Name : {TEXT("High"), TEXT("Balanced"), TEXT("Cinematic")})
+                    for (const TCHAR* Name : {TEXT("Low"), TEXT("Medium"), TEXT("High"), TEXT("Cinematic")})
                         bQualityOk &= SetVisualQuality(Name, false);
                     bQualityOk &= SetVisualQuality(InitialQuality, false);
                     bQualityOk &= Chips.Num() == InitialCount && PreviousVisibleChips == InitialPrevious

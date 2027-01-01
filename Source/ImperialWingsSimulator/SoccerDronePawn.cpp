@@ -773,7 +773,8 @@ void ASoccerDronePawn::ApplyVisualMaterials()
         Result->SetScalarParameterValue(TEXT("Glow"), Glow);
         return Result;
     };
-    GuardMaterial=Material(FLinearColor(.65f,.67f,.63f),0);
+    // Slightly brighter guard paint so the cage silhouette separates from the dark frame under warm arena light.
+    GuardMaterial=Material(FLinearColor(.74f,.76f,.70f),0);
     CageRods->SetMaterial(0,GuardMaterial);
     GuardScuffs->SetMaterial(0,Material(FLinearColor(.22f,.23f,.22f),0));
     CageJoints->SetMaterial(0,Material(FLinearColor(.54f,.56f,.53f),0));
@@ -795,7 +796,7 @@ void ASoccerDronePawn::ApplyVisualMaterials()
 void ASoccerDronePawn::UpdateGuardMaterial()
 {
     const float Damage=1.f-static_cast<float>(GuardState.Integrity);
-    if(GuardMaterial)GuardMaterial->SetVectorParameterValue(TEXT("Color"),FMath::Lerp(FLinearColor(.65f,.67f,.63f),FLinearColor(.38f,.36f,.30f),Damage));
+    if(GuardMaterial)GuardMaterial->SetVectorParameterValue(TEXT("Color"),FMath::Lerp(FLinearColor(.74f,.76f,.70f),FLinearColor(.42f,.40f,.34f),Damage));
     if(CagePhysicalMaterial)
     {
         CagePhysicalMaterial->Restitution=.25f-.15f*Damage;

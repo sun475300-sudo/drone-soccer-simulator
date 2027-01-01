@@ -518,6 +518,8 @@ const FTranslation Translations[] =
     {TEXT("4 AUDIENCE"), TEXT("4 관중")},
     {TEXT("5 REFEREE"), TEXT("5 심판")},
     {TEXT("GRAPHICS"), TEXT("화질")},
+    {TEXT("LOW"), TEXT("낮음")},
+    {TEXT("MEDIUM"), TEXT("중간")},
     {TEXT("BALANCED"), TEXT("균형")},
     {TEXT("HIGH"), TEXT("높음")},
     {TEXT("CINEMA"), TEXT("최상")},
